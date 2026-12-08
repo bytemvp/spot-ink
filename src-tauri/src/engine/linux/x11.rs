@@ -560,6 +560,12 @@ impl X11EngineRuntime {
         self.live_share_mode = mode;
         let mon = self.current_monitor();
 
+        if mode != LiveShareMode::Window {
+            if let Some(c) = self.compositor.as_mut() {
+                c.clear_window_frame();
+            }
+        }
+
         match mode {
             LiveShareMode::Off => {
                 if self.has_region_frame {
@@ -1019,7 +1025,7 @@ impl X11EngineRuntime {
                             self.live_output_dirty = true;
                             self.sync_ui();
                         }
-                    } else if (ctrl || self.effects.zoom_mode != ZoomMode::Off || self.effects.spotlight_enabled)
+                    } else if (ctrl || self.effects.needs_wheel_hook())
                         && self.effects.adjust_by_wheel(ev.delta)
                     {
                         self.persist_config();

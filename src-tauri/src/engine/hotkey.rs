@@ -16,35 +16,60 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_MOUSEWHEEL,
 };
 
+#[cfg(target_os = "windows")]
 pub const HK_TOGGLE_DRAW: i32 = 1001;
+#[cfg(target_os = "windows")]
 pub const HK_CLEAR: i32 = 1002;
+#[cfg(target_os = "windows")]
 pub const HK_TOGGLE_TOOLBAR: i32 = 1003;
+#[cfg(target_os = "windows")]
 pub const HK_TOGGLE_LOCAL_ZOOM: i32 = 1004;
+#[cfg(target_os = "windows")]
 pub const HK_TOGGLE_FULLSCREEN_ZOOM: i32 = 1005;
+#[cfg(target_os = "windows")]
 pub const HK_TOGGLE_FREEZE: i32 = 1006;
+#[cfg(target_os = "windows")]
 pub const HK_TOGGLE_SPOTLIGHT: i32 = 1007;
+#[cfg(target_os = "windows")]
 pub const HK_SPOTLIGHT_BOX: i32 = 1008;
+#[cfg(target_os = "windows")]
 pub const HK_ZOOM_IN: i32 = 1009;
+#[cfg(target_os = "windows")]
 pub const HK_ZOOM_OUT: i32 = 1010;
+#[cfg(target_os = "windows")]
 pub const HK_TOGGLE_ZOOM_LOCK: i32 = 1011;
+#[cfg(target_os = "windows")]
 pub const HK_REFRESH_ZOOM_SNAPSHOT: i32 = 1012;
+#[cfg(target_os = "windows")]
 pub const HK_TOGGLE_LIVE_OUTPUT: i32 = 1013;
+#[cfg(target_os = "windows")]
 pub const HK_SCREENSHOT: i32 = 1014;
 
 // Drawing-mode-only hotkeys (registered only while drawing mode is active so we never
 // intercept Ctrl+Z / 1-7 / Esc inside normal applications).
+#[cfg(target_os = "windows")]
 pub const HK_UNDO: i32 = 2001;
+#[cfg(target_os = "windows")]
 pub const HK_REDO: i32 = 2002;
+#[cfg(target_os = "windows")]
 pub const HK_ESC: i32 = 2003;
+#[cfg(target_os = "windows")]
 pub const HK_TOOL_1: i32 = 2011;
+#[cfg(target_os = "windows")]
 pub const HK_TOOL_2: i32 = 2012;
+#[cfg(target_os = "windows")]
 pub const HK_TOOL_3: i32 = 2013;
+#[cfg(target_os = "windows")]
 pub const HK_TOOL_4: i32 = 2014;
+#[cfg(target_os = "windows")]
 pub const HK_TOOL_5: i32 = 2015;
+#[cfg(target_os = "windows")]
 pub const HK_TOOL_6: i32 = 2016;
+#[cfg(target_os = "windows")]
 pub const HK_TOOL_7: i32 = 2017;
 
 pub struct HotkeyActionMeta {
+    #[cfg(target_os = "windows")]
     pub id: i32,
     pub action: &'static str,
     pub default_combo: &'static str,
@@ -52,71 +77,85 @@ pub struct HotkeyActionMeta {
 
 pub const HOTKEY_ACTIONS: &[HotkeyActionMeta] = &[
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_TOGGLE_DRAW,
         action: "toggle_draw",
         default_combo: "Ctrl+Shift+D",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_CLEAR,
         action: "clear",
         default_combo: "Ctrl+Shift+C",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_TOGGLE_TOOLBAR,
         action: "toggle_toolbar",
         default_combo: "Ctrl+Shift+H",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_TOGGLE_LOCAL_ZOOM,
         action: "toggle_local_zoom",
         default_combo: "Ctrl+Shift+Z",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_TOGGLE_FULLSCREEN_ZOOM,
         action: "toggle_fullscreen_zoom",
         default_combo: "Ctrl+Alt+Z",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_ZOOM_IN,
         action: "zoom_in",
         default_combo: "Ctrl+Shift+=",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_ZOOM_OUT,
         action: "zoom_out",
         default_combo: "Ctrl+Shift+-",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_TOGGLE_ZOOM_LOCK,
         action: "toggle_zoom_lock",
         default_combo: "Ctrl+Alt+P",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_REFRESH_ZOOM_SNAPSHOT,
         action: "refresh_zoom_snapshot",
         default_combo: "Ctrl+Shift+R",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_TOGGLE_FREEZE,
         action: "toggle_freeze",
         default_combo: "Ctrl+Shift+F",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_TOGGLE_SPOTLIGHT,
         action: "toggle_spotlight",
         default_combo: "Ctrl+Shift+L",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_SPOTLIGHT_BOX,
         action: "spotlight_box",
         default_combo: "Ctrl+Alt+L",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_TOGGLE_LIVE_OUTPUT,
         action: "toggle_live_output",
         default_combo: "Ctrl+Shift+O",
     },
     HotkeyActionMeta {
+        #[cfg(target_os = "windows")]
         id: HK_SCREENSHOT,
         action: "screenshot",
         default_combo: "Ctrl+Shift+S",
