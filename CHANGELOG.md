@@ -3,7 +3,7 @@
 All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
 所有对 **SpotInk · 划重点** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
 
-## [Unreleased]
+## [v0.3.0] - 2026-12-08
 
 ### Added / 新增
 - **EN**: Added full **macOS 12.3+** (Apple Silicon `aarch64` & Intel `x86_64` `.dmg`) and **Linux x86_64** (`.AppImage`, `.deb`, `.rpm`) native support and multi-OS release packaging.
