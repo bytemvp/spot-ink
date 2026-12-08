@@ -239,14 +239,21 @@ jobs:
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
-          path: release-assets
+          path: raw-assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt
-        working-directory: release-assets
+      - name: Flatten release assets & generate SHA256SUMS.txt
+        shell: bash
         run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          find raw-assets -type f -print0 | while IFS= read -r -d '' file; do
+            mv -v "$file" release-assets/
+          done
+          cd release-assets
           ls -lh
-          sha256sum * > SHA256SUMS.txt
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt ./SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload combined release bundle
