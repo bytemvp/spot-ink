@@ -127,6 +127,11 @@ const DEFAULT_STATE: UiStateSnapshot = {
   },
   hotkey_conflicts: {},
   hotkey_error: null,
+  platform: "windows",
+  display_server: "win32",
+  screen_recording_granted: true,
+  accessibility_granted: true,
+  platform_notice: null,
 };
 
 export const useMarkerStore = create<MarkerStore>((set) => ({

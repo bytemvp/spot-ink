@@ -217,7 +217,7 @@ $pngMap = @{}
 foreach ($sz in @(16, 24, 32)) {
     $pngMap[$sz] = Resize-ToPngBytes -Src $masterSmall -Size $sz
 }
-foreach ($sz in @(48, 64, 128, 256, 512)) {
+foreach ($sz in @(48, 64, 128, 256, 512, 1024)) {
     $pngMap[$sz] = Resize-ToPngBytes -Src $masterFull -Size $sz
 }
 
@@ -264,6 +264,56 @@ foreach ($sz in $icoSizes) {
 $bw.Flush()
 [System.IO.File]::WriteAllBytes((Join-Path $IconsDir "icon.ico"), $icoMs.ToArray())
 $bw.Dispose(); $icoMs.Dispose()
+
+function Write-BigEndianUInt32 {
+    param([System.IO.BinaryWriter]$Writer, [uint32]$Value)
+    $Writer.Write([byte](($Value -shr 24) -band 0xFF))
+    $Writer.Write([byte](($Value -shr 16) -band 0xFF))
+    $Writer.Write([byte](($Value -shr 8) -band 0xFF))
+    $Writer.Write([byte]($Value -band 0xFF))
+}
+
+function Write-IcnsFile {
+    param([string]$OutPath, [hashtable]$PngBySize)
+
+    $chunks = @(
+        @{ Type = "icp4"; Size = 16 },
+        @{ Type = "icp5"; Size = 32 },
+        @{ Type = "icp6"; Size = 64 },
+        @{ Type = "ic07"; Size = 128 },
+        @{ Type = "ic08"; Size = 256 },
+        @{ Type = "ic09"; Size = 512 },
+        @{ Type = "ic10"; Size = 1024 },
+        @{ Type = "ic11"; Size = 32 },
+        @{ Type = "ic12"; Size = 64 },
+        @{ Type = "ic13"; Size = 256 },
+        @{ Type = "ic14"; Size = 512 }
+    )
+
+    [uint32]$totalLen = 8
+    foreach ($chunk in $chunks) {
+        [byte[]]$payload = $PngBySize[$chunk.Size]
+        $totalLen += [uint32](8 + $payload.Length)
+    }
+
+    $ms = New-Object System.IO.MemoryStream
+    $writer = New-Object System.IO.BinaryWriter($ms)
+    $writer.Write([System.Text.Encoding]::ASCII.GetBytes("icns"))
+    Write-BigEndianUInt32 -Writer $writer -Value $totalLen
+
+    foreach ($chunk in $chunks) {
+        [byte[]]$payload = $PngBySize[$chunk.Size]
+        $writer.Write([System.Text.Encoding]::ASCII.GetBytes($chunk.Type))
+        Write-BigEndianUInt32 -Writer $writer -Value ([uint32](8 + $payload.Length))
+        $writer.Write($payload, 0, $payload.Length)
+    }
+
+    $writer.Flush()
+    [System.IO.File]::WriteAllBytes($OutPath, $ms.ToArray())
+    $writer.Dispose(); $ms.Dispose()
+}
+
+Write-IcnsFile -OutPath (Join-Path $IconsDir "icon.icns") -PngBySize $pngMap
 
 if (-not [string]::IsNullOrWhiteSpace($PreviewOut)) {
     $pDir = Split-Path -Parent $PreviewOut

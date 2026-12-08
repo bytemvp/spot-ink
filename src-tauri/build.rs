@@ -23,10 +23,18 @@ const WINDOWS_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalon
 
 fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.icns");
     println!("cargo:rerun-if-changed=icons/32x32.png");
     println!("cargo:rerun-if-changed=icons/128x128.png");
     println!("cargo:rerun-if-changed=windows/hooks.nsi");
-    let windows_attrs = tauri_build::WindowsAttributes::new().app_manifest(WINDOWS_MANIFEST);
-    let attrs = tauri_build::Attributes::new().windows_attributes(windows_attrs);
+    println!("cargo:rerun-if-changed=Info.plist");
+
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let attrs = if target_os == "windows" {
+        let windows_attrs = tauri_build::WindowsAttributes::new().app_manifest(WINDOWS_MANIFEST);
+        tauri_build::Attributes::new().windows_attributes(windows_attrs)
+    } else {
+        tauri_build::Attributes::new()
+    };
     tauri_build::try_build(attrs).expect("failed to run tauri-build");
 }

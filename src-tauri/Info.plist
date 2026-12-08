@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>SpotInk 需要「屏幕录制」权限以支持 60fps 实时缩放、画面定格、单窗直播合成与带标注截图。 / SpotInk needs Screen Recording access for 60fps live zoom, freeze frame, single-window live streaming, and annotated screenshots.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>SpotInk 需要系统事件权限以协同演示覆盖层与全局快捷键。 / SpotInk uses system events to coordinate presentation overlays and global hotkeys.</string>
+</dict>
+</plist>

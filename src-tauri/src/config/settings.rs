@@ -4,9 +4,12 @@ use crate::state::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
 use windows::core::{w, HSTRING};
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+#[cfg(target_os = "windows")]
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
@@ -203,27 +206,239 @@ impl AppConfig {
 }
 
 pub fn config_dir() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        if !appdata.trim().is_empty() {
-            return PathBuf::from(appdata).join("SpotInk");
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            if !appdata.trim().is_empty() {
+                return PathBuf::from(appdata).join("SpotInk");
+            }
         }
-    }
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        if !profile.trim().is_empty() {
-            return PathBuf::from(profile).join(".spotink");
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.trim().is_empty() {
+                return PathBuf::from(profile).join(".spotink");
+            }
         }
+        return std::env::temp_dir().join("SpotInk");
     }
-    std::env::temp_dir().join("SpotInk")
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("SpotInk");
+            }
+        }
+        return std::env::temp_dir().join("SpotInk");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg).join("spotink");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home).join(".config").join("spotink");
+            }
+        }
+        return std::env::temp_dir().join("spotink");
+    }
 }
 
 pub fn config_file_path() -> PathBuf {
     config_dir().join("config.json")
 }
 
+/// Returns the user's screenshot output directory across Windows, macOS, and Linux.
+pub fn screenshot_output_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.trim().is_empty() {
+                return PathBuf::from(profile).join("Pictures").join("SpotInk");
+            }
+        }
+        return std::env::temp_dir().join("SpotInk");
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home).join("Pictures").join("SpotInk");
+            }
+        }
+        return std::env::temp_dir().join("SpotInk");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(pics) = std::env::var("XDG_PICTURES_DIR") {
+            if !pics.trim().is_empty() {
+                return PathBuf::from(pics).join("SpotInk");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home).join("Pictures").join("SpotInk");
+            }
+        }
+        return std::env::temp_dir().join("SpotInk");
+    }
+}
+
+/// Opens a directory in the platform's default file manager (`explorer.exe`, `open`, or `xdg-open`).
+pub fn open_folder_in_file_manager(dir: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(dir).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
+}
+
+#[allow(dead_code)]
+pub fn build_macos_launch_agent_plist(exe_path: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.bytemvp.spotink</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#,
+        exe_path
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    )
+}
+
+#[allow(dead_code)]
+pub fn build_linux_autostart_desktop(exe_path: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=SpotInk\nComment=Screen annotation, GPU zoom, and live-streaming overlay\nExec=\"{}\"\nIcon=spotink\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        exe_path.replace('"', "\\\"")
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launch_agent_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home)
+        .join("Library")
+        .join("LaunchAgents")
+        .join("com.bytemvp.spotink.plist")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn linux_autostart_path() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("autostart").join("spotink.desktop");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home)
+        .join(".config")
+        .join("autostart")
+        .join("spotink.desktop")
+}
+
+/// Enables or disables launch-at-startup across Windows, macOS, and Linux.
+pub fn apply_launch_at_startup(enabled: bool) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        apply_windows_startup(enabled)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let path = macos_launch_agent_path();
+        if enabled {
+            let Some(exe) = std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string())
+            else {
+                return false;
+            };
+            if let Some(parent) = path.parent() {
+                if std::fs::create_dir_all(parent).is_err() {
+                    return false;
+                }
+            }
+            std::fs::write(&path, build_macos_launch_agent_plist(&exe)).is_ok()
+        } else if path.exists() {
+            std::fs::remove_file(&path).is_ok()
+        } else {
+            true
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let path = linux_autostart_path();
+        if enabled {
+            let Some(exe) = std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string())
+            else {
+                return false;
+            };
+            if let Some(parent) = path.parent() {
+                if std::fs::create_dir_all(parent).is_err() {
+                    return false;
+                }
+            }
+            std::fs::write(&path, build_linux_autostart_desktop(&exe)).is_ok()
+        } else if path.exists() {
+            std::fs::remove_file(&path).is_ok()
+        } else {
+            true
+        }
+    }
+}
+
+/// Queries whether launch-at-startup is currently enabled on the current OS.
+pub fn query_launch_at_startup() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        query_windows_startup()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_launch_agent_path().exists()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux_autostart_path().exists()
+    }
+}
+
+#[cfg(target_os = "windows")]
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+#[cfg(target_os = "windows")]
 const STARTUP_VALUE_NAME: &str = "SpotInk";
 
 /// Enables or disables launch-at-startup under HKCU\...\Run for the current user.
+#[cfg(target_os = "windows")]
 pub fn apply_windows_startup(enabled: bool) -> bool {
     unsafe {
         let mut hkey = HKEY::default();
@@ -268,6 +483,7 @@ pub fn apply_windows_startup(enabled: bool) -> bool {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn query_windows_startup() -> bool {
     unsafe {
         let mut hkey = HKEY::default();
@@ -328,5 +544,18 @@ mod tests {
         partial_cfg.theme = "unknown".to_string();
         partial_cfg.normalize();
         assert_eq!(partial_cfg.theme, "dark");
+    }
+
+    #[test]
+    fn builds_macos_and_linux_autostart_manifests() {
+        let plist = build_macos_launch_agent_plist("/Applications/SpotInk.app/Contents/MacOS/SpotInk");
+        assert!(plist.contains("<string>com.bytemvp.spotink</string>"));
+        assert!(plist.contains("<string>/Applications/SpotInk.app/Contents/MacOS/SpotInk</string>"));
+        assert!(plist.contains("<key>RunAtLoad</key>"));
+
+        let desktop = build_linux_autostart_desktop("/usr/bin/spotink");
+        assert!(desktop.contains("[Desktop Entry]"));
+        assert!(desktop.contains("Exec=\"/usr/bin/spotink\""));
+        assert!(desktop.contains("X-GNOME-Autostart-enabled=true"));
     }
 }

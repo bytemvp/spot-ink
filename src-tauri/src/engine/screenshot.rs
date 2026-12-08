@@ -1,5 +1,5 @@
 use crate::engine::capture::CapturedFrame;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use windows::core::{HSTRING, Result};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, SYSTEMTIME};
 use windows::Win32::Graphics::Gdi::{BITMAPINFOHEADER, BI_RGB};
@@ -19,15 +19,7 @@ extern "system" {
     fn GetLocalTime(lp_system_time: *mut SYSTEMTIME);
 }
 
-/// Returns `%USERPROFILE%\Pictures\SpotInk` (falling back to temp dir).
-pub fn screenshot_output_dir() -> PathBuf {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        if !profile.trim().is_empty() {
-            return PathBuf::from(profile).join("Pictures").join("SpotInk");
-        }
-    }
-    std::env::temp_dir().join("SpotInk")
-}
+pub use crate::config::settings::screenshot_output_dir;
 
 /// Builds a bottom-up 32bpp BGRA `CF_DIB` payload (`BITMAPINFOHEADER` + pixel rows) for the Win32 Clipboard.
 pub fn build_cf_dib_payload(width: u32, height: u32, top_down_bgra: &[u8]) -> Vec<u8> {

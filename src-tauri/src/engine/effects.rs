@@ -1,5 +1,7 @@
 use crate::state::{LensShape, MonitorInfo, SpotlightShape, ZoomCaptureMode, ZoomMode};
+#[cfg(target_os = "windows")]
 use windows::Foundation::Numerics::Matrix3x2;
+#[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,6 +52,7 @@ impl FloatRect {
         (self.bottom - self.top).max(1.0)
     }
 
+    #[cfg(target_os = "windows")]
     pub fn to_d2d_rect(self) -> D2D_RECT_F {
         D2D_RECT_F {
             left: self.left,
@@ -88,6 +91,7 @@ impl ZoomViewTransform {
         )
     }
 
+    #[cfg(target_os = "windows")]
     pub fn to_d2d_matrix(self) -> Matrix3x2 {
         Matrix3x2 {
             M11: self.scale,

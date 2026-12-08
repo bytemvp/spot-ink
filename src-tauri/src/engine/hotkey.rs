@@ -1,11 +1,16 @@
+#[cfg(target_os = "windows")]
 use crate::state::WM_APP_WHEEL_ADJUST;
 use std::collections::BTreeMap;
+#[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicIsize, Ordering};
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, MOD_SHIFT, VK_CONTROL, VK_ESCAPE, VK_MENU,
+    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_CONTROL, VK_ESCAPE, VK_MENU,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK,
     MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_MOUSEWHEEL,
@@ -125,11 +130,39 @@ pub fn default_hotkey_map() -> BTreeMap<String, String> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HotkeyModifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub cmd: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedHotkey {
-    pub modifiers: HOT_KEY_MODIFIERS,
+    pub modifiers: HotkeyModifiers,
     pub vk: u32,
     pub canonical: String,
+}
+
+#[cfg(target_os = "windows")]
+impl ParsedHotkey {
+    pub fn win32_modifiers(&self) -> HOT_KEY_MODIFIERS {
+        let mut mods = MOD_NOREPEAT;
+        if self.modifiers.ctrl {
+            mods |= MOD_CONTROL;
+        }
+        if self.modifiers.alt {
+            mods |= MOD_ALT;
+        }
+        if self.modifiers.shift {
+            mods |= MOD_SHIFT;
+        }
+        if self.modifiers.cmd {
+            mods |= MOD_WIN;
+        }
+        mods
+    }
 }
 
 fn parse_key_token(tok: &str) -> Option<(u32, String)> {
@@ -188,6 +221,7 @@ pub fn parse_hotkey_combo(input: &str) -> Result<ParsedHotkey, String> {
     let mut has_ctrl = false;
     let mut has_alt = false;
     let mut has_shift = false;
+    let mut has_cmd = false;
     let mut key: Option<(u32, String)> = None;
 
     for raw_part in trimmed.split('+') {
@@ -197,8 +231,9 @@ pub fn parse_hotkey_combo(input: &str) -> Result<ParsedHotkey, String> {
         }
         match part.to_ascii_uppercase().as_str() {
             "CTRL" | "CONTROL" => has_ctrl = true,
-            "ALT" | "MENU" => has_alt = true,
+            "ALT" | "OPTION" | "OPT" | "MENU" => has_alt = true,
             "SHIFT" => has_shift = true,
+            "CMD" | "COMMAND" | "META" | "SUPER" | "WIN" => has_cmd = true,
             _ => {
                 if key.is_some() {
                     return Err("快捷键只能包含一个主键".to_string());
@@ -211,24 +246,29 @@ pub fn parse_hotkey_combo(input: &str) -> Result<ParsedHotkey, String> {
         }
     }
 
-    if !has_ctrl && !has_alt && !has_shift {
-        return Err("全局快捷键至少需要包含 Ctrl / Alt / Shift 中的一个修饰键".to_string());
+    if !has_ctrl && !has_alt && !has_shift && !has_cmd {
+        return Err("全局快捷键至少需要包含 Ctrl / Alt / Shift / Cmd 中的一个修饰键".to_string());
     }
     let (vk, key_label) = key.ok_or_else(|| "请按下有效的主按键（例如 A-Z、0-9、F1-F12）".to_string())?;
 
-    let mut modifiers = MOD_NOREPEAT;
+    let modifiers = HotkeyModifiers {
+        ctrl: has_ctrl,
+        alt: has_alt,
+        shift: has_shift,
+        cmd: has_cmd,
+    };
     let mut parts: Vec<String> = Vec::new();
     if has_ctrl {
-        modifiers |= MOD_CONTROL;
         parts.push("Ctrl".to_string());
     }
     if has_alt {
-        modifiers |= MOD_ALT;
         parts.push("Alt".to_string());
     }
     if has_shift {
-        modifiers |= MOD_SHIFT;
         parts.push("Shift".to_string());
+    }
+    if has_cmd {
+        parts.push("Cmd".to_string());
     }
     parts.push(key_label);
 
@@ -272,10 +312,13 @@ pub fn validate_hotkey_change(
     Ok(parsed.canonical)
 }
 
+#[cfg(target_os = "windows")]
 static WHEEL_HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
+#[cfg(target_os = "windows")]
 static WHEEL_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 
 /// Registers all global hotkeys from `bindings` and returns any OS-level conflicts (`action -> msg`).
+#[cfg(target_os = "windows")]
 pub fn register_global_hotkeys(
     hwnd: HWND,
     bindings: &BTreeMap<String, String>,
@@ -291,7 +334,7 @@ pub fn register_global_hotkeys(
             let parsed = parse_hotkey_combo(combo)
                 .or_else(|_| parse_hotkey_combo(meta.default_combo));
             if let Ok(p) = parsed {
-                if RegisterHotKey(hwnd, meta.id, p.modifiers, p.vk).is_err() {
+                if RegisterHotKey(hwnd, meta.id, p.win32_modifiers(), p.vk).is_err() {
                     conflicts.insert(
                         meta.action.to_string(),
                         format!("{} 已被系统或其他软件占用", p.canonical),
@@ -303,6 +346,7 @@ pub fn register_global_hotkeys(
     conflicts
 }
 
+#[cfg(target_os = "windows")]
 pub fn unregister_global_hotkeys(hwnd: HWND) {
     unsafe {
         for meta in HOTKEY_ACTIONS {
@@ -312,6 +356,7 @@ pub fn unregister_global_hotkeys(hwnd: HWND) {
 }
 
 /// Registers single-key & editing hotkeys active only during Drawing mode.
+#[cfg(target_os = "windows")]
 pub fn register_drawing_hotkeys(hwnd: HWND) {
     unsafe {
         let ctrl = MOD_CONTROL | MOD_NOREPEAT;
@@ -325,6 +370,7 @@ pub fn register_drawing_hotkeys(hwnd: HWND) {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn unregister_drawing_hotkeys(hwnd: HWND) {
     unsafe {
         let _ = UnregisterHotKey(hwnd, HK_UNDO);
@@ -337,6 +383,7 @@ pub fn unregister_drawing_hotkeys(hwnd: HWND) {
 }
 
 /// Registers only `Esc` temporarily (used during Spotlight box selection when not drawing).
+#[cfg(target_os = "windows")]
 pub fn register_escape_hotkey(hwnd: HWND) {
     unsafe {
         let none = HOT_KEY_MODIFIERS(0) | MOD_NOREPEAT;
@@ -344,6 +391,7 @@ pub fn register_escape_hotkey(hwnd: HWND) {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn unregister_escape_hotkey(hwnd: HWND) {
     unsafe {
         let _ = UnregisterHotKey(hwnd, HK_ESC);
@@ -352,6 +400,7 @@ pub fn unregister_escape_hotkey(hwnd: HWND) {
 
 /// Installs a lightweight global mouse wheel hook while Zoom or Spotlight is active
 /// so `Ctrl + Wheel` adjusts magnification or spotlight radius even in click-through mode.
+#[cfg(target_os = "windows")]
 pub fn install_wheel_hook(target_hwnd: HWND) {
     WHEEL_TARGET_HWND.store(target_hwnd.0 as isize, Ordering::SeqCst);
     if WHEEL_HOOK_HANDLE.load(Ordering::SeqCst) != 0 {
@@ -364,6 +413,7 @@ pub fn install_wheel_hook(target_hwnd: HWND) {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn uninstall_wheel_hook() {
     let raw = WHEEL_HOOK_HANDLE.swap(0, Ordering::SeqCst);
     WHEEL_TARGET_HWND.store(0, Ordering::SeqCst);
@@ -374,6 +424,7 @@ pub fn uninstall_wheel_hook() {
     }
 }
 
+#[cfg(target_os = "windows")]
 unsafe extern "system" fn low_level_mouse_proc(
     ncode: i32,
     wparam: WPARAM,
@@ -418,12 +469,28 @@ mod tests {
     fn parses_and_normalizes_hotkey_accelerators() {
         let p1 = parse_hotkey_combo("alt + ctrl + f9").expect("parse alt+ctrl+f9");
         assert_eq!(p1.canonical, "Ctrl+Alt+F9");
-        assert_eq!(p1.modifiers, MOD_NOREPEAT | MOD_CONTROL | MOD_ALT);
+        assert_eq!(
+            p1.modifiers,
+            HotkeyModifiers {
+                ctrl: true,
+                alt: true,
+                shift: false,
+                cmd: false,
+            }
+        );
         assert_eq!(p1.vk, 0x78);
 
         let p2 = parse_hotkey_combo("ctrl+shift+=").expect("parse equals");
         assert_eq!(p2.canonical, "Ctrl+Shift+=");
         assert_eq!(p2.vk, 0xBB);
+
+        let p3 = parse_hotkey_combo("cmd+shift+d").expect("parse cmd+shift+d");
+        assert_eq!(p3.canonical, "Shift+Cmd+D");
+        assert!(p3.modifiers.cmd);
+        assert!(p3.modifiers.shift);
+
+        let p4 = parse_hotkey_combo("option+ctrl+f9").expect("parse option+ctrl+f9");
+        assert_eq!(p4.canonical, "Ctrl+Alt+F9");
 
         assert!(parse_hotkey_combo("A").is_err());
         assert!(parse_hotkey_combo("").is_err());
@@ -431,13 +498,19 @@ mod tests {
 
     #[test]
     fn detects_internal_hotkey_conflicts() {
-        let map = default_hotkey_map();
+        let mut map = default_hotkey_map();
         let err = validate_hotkey_change(&map, "screenshot", "ctrl+shift+d");
         assert!(err.is_err());
 
         // Keeping same hotkey on same action is valid
         let ok_same = validate_hotkey_change(&map, "screenshot", "ctrl+shift+s");
         assert_eq!(ok_same.expect("valid"), "Ctrl+Shift+S");
+
+        // Free Cmd combo succeeds and detects conflict if reused
+        let ok_cmd = validate_hotkey_change(&map, "screenshot", "cmd+shift+s").expect("valid cmd");
+        assert_eq!(ok_cmd, "Shift+Cmd+S");
+        map.insert("screenshot".to_string(), ok_cmd);
+        assert!(validate_hotkey_change(&map, "clear", "Shift+Cmd+S").is_err());
 
         // Free combo succeeds
         let ok_new = validate_hotkey_change(&map, "screenshot", "ctrl+alt+f10");

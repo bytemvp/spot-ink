@@ -93,6 +93,12 @@ export interface UiStateSnapshot {
   hotkeys: Record<string, string>;
   hotkey_conflicts: Record<string, string>;
   hotkey_error: string | null;
+  // Cross-platform metadata & permissions
+  platform: "windows" | "macos" | "linux";
+  display_server: string;
+  screen_recording_granted: boolean;
+  accessibility_granted: boolean;
+  platform_notice: string | null;
 }
 
 export const api = {

@@ -49,6 +49,7 @@ function formatKeyboardEventToCombo(e: KeyboardEvent): string | null {
   if (e.ctrlKey) mods.push("Ctrl");
   if (e.altKey) mods.push("Alt");
   if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Cmd");
   if (mods.length === 0) return null;
 
   const ignore = ["Control", "Shift", "Alt", "Meta"];
@@ -872,7 +873,7 @@ export const SettingsApp: React.FC = () => {
                         ? "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-200 dark:border-amber-500/40 dark:hover:bg-amber-500/25"
                         : "bg-zinc-100 text-zinc-800 border-zinc-300 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200 dark:border-white/10 dark:hover:bg-zinc-700"
                   }`}
-                  title="点击后按下含 Ctrl/Alt/Shift 的新组合键，按 Esc 取消录入"
+                  title="点击后按下含 Ctrl/Alt/Shift/Cmd 的新组合键，按 Esc 取消录入"
                 >
                   {isRecording ? "请按组合键 (Esc 取消)..." : combo}
                 </button>
@@ -883,17 +884,23 @@ export const SettingsApp: React.FC = () => {
 
         <div className="border-t border-zinc-200 dark:border-white/10 pt-2.5 space-y-1">
           <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">绘制态内置固定交互</div>
-          {FIXED_INTERACTIONS.map((s) => (
-            <div
-              key={s.keys}
-              className="flex items-center justify-between text-[11px] py-0.5 text-zinc-500 dark:text-zinc-400"
-            >
-              <span>{s.desc}</span>
-              <kbd className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-700 font-mono border border-zinc-300 dark:bg-zinc-900 dark:text-zinc-300 dark:border-white/10 shrink-0 ml-2">
-                {s.keys}
-              </kbd>
-            </div>
-          ))}
+          {FIXED_INTERACTIONS.map((s) => {
+            const keysLabel =
+              store.platform === "macos" && s.keys.startsWith("Ctrl + Z")
+                ? "Cmd + Z / Cmd + Shift + Z"
+                : s.keys;
+            return (
+              <div
+                key={s.keys}
+                className="flex items-center justify-between text-[11px] py-0.5 text-zinc-500 dark:text-zinc-400"
+              >
+                <span>{s.desc}</span>
+                <kbd className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-700 font-mono border border-zinc-300 dark:bg-zinc-900 dark:text-zinc-300 dark:border-white/10 shrink-0 ml-2">
+                  {keysLabel}
+                </kbd>
+              </div>
+            );
+          })}
         </div>
       </section>
       </main>

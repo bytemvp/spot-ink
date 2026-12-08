@@ -1,20 +1,95 @@
-use crate::config::settings::{query_windows_startup, AppConfig};
+use crate::config::settings::{query_launch_at_startup, AppConfig};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 /// Custom Win32 message posted to the overlay window to drain pending commands.
+#[cfg(target_os = "windows")]
 pub const WM_APP_CMD: u32 = WM_APP + 1;
 /// Custom Win32 message posted from the conditional mouse wheel hook when Ctrl+Wheel adjusts zoom/spotlight.
+#[cfg(target_os = "windows")]
 pub const WM_APP_WHEEL_ADJUST: u32 = WM_APP + 2;
 /// Custom Win32 message posted when the capture region frame is dragged or resized.
+#[cfg(target_os = "windows")]
 pub const WM_APP_REGION_CHANGED: u32 = WM_APP + 3;
 /// Custom Win32 message posted when the user closes the LiveOutputWindow directly.
+#[cfg(target_os = "windows")]
 pub const WM_APP_LIVE_OUTPUT_CLOSED: u32 = WM_APP + 4;
+
+pub fn current_platform() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "windows"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        "linux"
+    }
+}
+
+pub fn current_display_server() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "win32"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "quartz"
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if std::env::var("WAYLAND_DISPLAY")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+            || std::env::var("XDG_SESSION_TYPE")
+                .map(|v| v.eq_ignore_ascii_case("wayland"))
+                .unwrap_or(false)
+        {
+            "wayland"
+        } else if std::env::var("DISPLAY")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
+            "x11"
+        } else {
+            "unknown"
+        }
+    }
+}
+
+pub fn default_platform_permissions() -> (bool, bool, Option<String>) {
+    #[cfg(target_os = "windows")]
+    {
+        (true, true, None)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        (
+            false,
+            false,
+            Some("macOS 原生 GPU 覆盖层引擎将在后续阶段接入，当前已支持工具条、配置持久化与开机自启。".to_string()),
+        )
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        (
+            true,
+            true,
+            Some("Linux 原生 GPU 覆盖层引擎将在后续阶段接入，当前已支持工具条、配置持久化与开机自启。".to_string()),
+        )
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -202,10 +277,18 @@ pub struct UiStateSnapshot {
     pub hotkeys: BTreeMap<String, String>,
     pub hotkey_conflicts: BTreeMap<String, String>,
     pub hotkey_error: Option<String>,
+    // Cross-platform metadata & permission states
+    pub platform: String,
+    pub display_server: String,
+    pub screen_recording_granted: bool,
+    pub accessibility_granted: bool,
+    pub platform_notice: Option<String>,
 }
 
 impl Default for UiStateSnapshot {
     fn default() -> Self {
+        let (screen_recording_granted, accessibility_granted, platform_notice) =
+            default_platform_permissions();
         Self {
             drawing_mode: false,
             active_tool: ToolKind::Pen,
@@ -255,6 +338,11 @@ impl Default for UiStateSnapshot {
             hotkeys: crate::engine::hotkey::default_hotkey_map(),
             hotkey_conflicts: BTreeMap::new(),
             hotkey_error: None,
+            platform: current_platform().to_string(),
+            display_server: current_display_server().to_string(),
+            screen_recording_granted,
+            accessibility_granted,
+            platform_notice,
         }
     }
 }
@@ -311,15 +399,19 @@ pub struct SharedAppState {
     pub ui: RwLock<UiStateSnapshot>,
     pub config: RwLock<AppConfig>,
     cmd_tx: RwLock<Option<Sender<EngineCommand>>>,
+    waker: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     overlay_hwnd: AtomicIsize,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     toolbar_hwnd: AtomicIsize,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     settings_hwnd: AtomicIsize,
 }
 
 impl SharedAppState {
     pub fn new() -> Self {
         let mut cfg = AppConfig::load_or_default();
-        cfg.launch_at_startup = query_windows_startup();
+        cfg.launch_at_startup = query_launch_at_startup();
 
         let mut ui = UiStateSnapshot::default();
         ui.color_hex = cfg.color_hex.clone();
@@ -350,6 +442,7 @@ impl SharedAppState {
             ui: RwLock::new(ui),
             config: RwLock::new(cfg),
             cmd_tx: RwLock::new(None),
+            waker: RwLock::new(None),
             overlay_hwnd: AtomicIsize::new(0),
             toolbar_hwnd: AtomicIsize::new(0),
             settings_hwnd: AtomicIsize::new(0),
@@ -360,22 +453,32 @@ impl SharedAppState {
         *self.cmd_tx.write() = Some(tx);
     }
 
+    #[allow(dead_code)]
+    pub fn attach_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
+        *self.waker.write() = Some(waker);
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn set_overlay_hwnd(&self, hwnd: isize) {
         self.overlay_hwnd.store(hwnd, Ordering::SeqCst);
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn set_toolbar_hwnd(&self, hwnd: isize) {
         self.toolbar_hwnd.store(hwnd, Ordering::SeqCst);
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn toolbar_hwnd(&self) -> isize {
         self.toolbar_hwnd.load(Ordering::SeqCst)
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn set_settings_hwnd(&self, hwnd: isize) {
         self.settings_hwnd.store(hwnd, Ordering::SeqCst);
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn settings_hwnd(&self) -> isize {
         self.settings_hwnd.load(Ordering::SeqCst)
     }
@@ -384,11 +487,17 @@ impl SharedAppState {
         if let Some(tx) = self.cmd_tx.read().as_ref() {
             let _ = tx.send(cmd);
         }
-        let raw = self.overlay_hwnd.load(Ordering::SeqCst);
-        if raw != 0 {
-            unsafe {
-                let _ = PostMessageW(HWND(raw as *mut _), WM_APP_CMD, WPARAM(0), LPARAM(0));
+        #[cfg(target_os = "windows")]
+        {
+            let raw = self.overlay_hwnd.load(Ordering::SeqCst);
+            if raw != 0 {
+                unsafe {
+                    let _ = PostMessageW(HWND(raw as *mut _), WM_APP_CMD, WPARAM(0), LPARAM(0));
+                }
             }
+        }
+        if let Some(waker) = self.waker.read().as_ref() {
+            waker();
         }
     }
 }

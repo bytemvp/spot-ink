@@ -1,22 +1,40 @@
 pub mod annotation;
+#[cfg(target_os = "windows")]
 pub mod capture;
+#[cfg(not(target_os = "windows"))]
+mod cross_platform;
+#[cfg(target_os = "windows")]
 pub mod dxgi_capture;
 pub mod effects;
 pub mod hotkey;
+#[cfg(target_os = "windows")]
 pub mod live_output;
+#[cfg(target_os = "windows")]
 pub mod monitor;
+#[cfg(target_os = "windows")]
 pub mod region_frame;
+#[cfg(target_os = "windows")]
 pub mod render;
+#[cfg(target_os = "windows")]
 pub mod screenshot;
+#[cfg(target_os = "windows")]
 pub mod window_capture;
+#[cfg(target_os = "windows")]
 pub mod windows;
 
-use self::annotation::{AnnotationEngine, NormPoint};
-use self::capture::capture_monitor_snapshot;
-use self::effects::{
+#[cfg(not(target_os = "windows"))]
+pub use cross_platform::start_overlay_engine;
+#[cfg(target_os = "windows")]
+pub use win_impl::start_overlay_engine;
+
+#[cfg(target_os = "windows")]
+mod win_impl {
+use super::annotation::{AnnotationEngine, NormPoint};
+use super::capture::capture_monitor_snapshot;
+use super::effects::{
     fullscreen_transform, is_visual_point_in_lens, lens_transform, EffectState, NormRect,
 };
-use self::hotkey::{
+use super::hotkey::{
     default_hotkey_map, install_wheel_hook, register_drawing_hotkeys, register_escape_hotkey,
     register_global_hotkeys, uninstall_wheel_hook, unregister_drawing_hotkeys,
     unregister_escape_hotkey, unregister_global_hotkeys, validate_hotkey_change, HK_CLEAR, HK_ESC,
@@ -25,22 +43,22 @@ use self::hotkey::{
     HK_TOGGLE_SPOTLIGHT, HK_TOGGLE_TOOLBAR, HK_TOGGLE_ZOOM_LOCK, HK_TOOL_1, HK_TOOL_2, HK_TOOL_3,
     HK_TOOL_4, HK_TOOL_5, HK_TOOL_6, HK_TOOL_7, HK_UNDO, HK_ZOOM_IN, HK_ZOOM_OUT,
 };
-use self::live_output::LiveOutputWindow;
-use self::monitor::enumerate_monitors;
-use self::region_frame::{
+use super::live_output::LiveOutputWindow;
+use super::monitor::enumerate_monitors;
+use super::region_frame::{
     apply_aspect_to_region, clamp_region_to_monitor, default_region_for_monitor, RegionFrameWindow,
 };
-use self::render::{DxgiPollResult, OverlayRenderer};
-use self::screenshot::save_and_copy_screenshot;
-use self::window_capture::{
+use super::render::{DxgiPollResult, OverlayRenderer};
+use super::screenshot::save_and_copy_screenshot;
+use super::window_capture::{
     enumerate_bindable_windows, get_window_bounds, SingleWindowCapturer,
 };
-use self::windows::{
+use super::windows::{
     enforce_z_order, is_cursor_over_hwnd, set_overlay_click_through,
     set_window_exclude_from_capture,
 };
 use crate::config::settings::{
-    apply_windows_startup, default_palette, query_windows_startup, AppConfig,
+    apply_launch_at_startup, default_palette, query_launch_at_startup, AppConfig,
 };
 use crate::state::{
     parse_hex_color, BindableWindowInfo, EngineCommand, LiveShareMode, MonitorInfo,
@@ -1130,13 +1148,13 @@ impl EngineRuntime {
                     self.sync_ui();
                 }
                 EngineCommand::SetLaunchAtStartup(enabled) => {
-                    let ok = apply_windows_startup(enabled);
-                    self.launch_at_startup = if ok { enabled } else { query_windows_startup() };
+                    let ok = apply_launch_at_startup(enabled);
+                    self.launch_at_startup = if ok { enabled } else { query_launch_at_startup() };
                     self.persist_config();
                     self.sync_ui();
                 }
                 EngineCommand::ResetAllConfig => {
-                    let _ = apply_windows_startup(false);
+                    let _ = apply_launch_at_startup(false);
                     let mut cfg = AppConfig::default();
                     cfg.launch_at_startup = false;
 
@@ -1977,4 +1995,5 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
 }

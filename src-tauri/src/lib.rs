@@ -2,7 +2,8 @@ mod config;
 mod engine;
 mod state;
 
-use crate::config::settings::config_dir;
+use crate::config::settings::{config_dir, open_folder_in_file_manager, screenshot_output_dir};
+#[cfg(target_os = "windows")]
 use crate::engine::windows::{
     apply_toolbar_no_activate, apply_window_titlebar_theme, set_window_exclude_from_capture,
 };
@@ -13,8 +14,69 @@ use crate::state::{
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
+
+fn apply_toolbar_capture_exclusion(win: &WebviewWindow, exclude: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = win.hwnd() {
+            set_window_exclude_from_capture(HWND(hwnd.0 as *mut _), exclude);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = win.set_content_protected(exclude);
+    }
+}
+
+fn apply_toolbar_native_setup(win: &WebviewWindow, shared: &Arc<SharedAppState>, exclude: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = win.hwnd() {
+            let raw = HWND(hwnd.0 as *mut _);
+            shared.set_toolbar_hwnd(hwnd.0 as isize);
+            apply_toolbar_no_activate(raw);
+            set_window_exclude_from_capture(raw, exclude);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = shared;
+        let _ = win.set_content_protected(exclude);
+    }
+}
+
+fn apply_settings_native_theme(win: &WebviewWindow, is_dark: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = win.hwnd() {
+            apply_window_titlebar_theme(HWND(hwnd.0 as *mut _), is_dark);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = win.set_theme(Some(if is_dark {
+            tauri::Theme::Dark
+        } else {
+            tauri::Theme::Light
+        }));
+    }
+}
+
+fn register_settings_hwnd(win: &WebviewWindow, shared: &Arc<SharedAppState>) {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = win.hwnd() {
+            shared.set_settings_hwnd(hwnd.0 as isize);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (win, shared);
+    }
+}
 
 #[tauri::command]
 fn get_state(state: State<'_, Arc<SharedAppState>>) -> UiStateSnapshot {
@@ -68,9 +130,7 @@ fn set_hide_toolbar_from_capture(
     exclude: bool,
 ) {
     if let Some(win) = app.get_webview_window("toolbar") {
-        if let Ok(hwnd) = win.hwnd() {
-            set_window_exclude_from_capture(HWND(hwnd.0 as *mut _), exclude);
-        }
+        apply_toolbar_capture_exclusion(&win, exclude);
     }
     state.ui.write().hide_toolbar_from_capture = exclude;
     state.config.write().hide_toolbar_from_capture = exclude;
@@ -118,9 +178,7 @@ fn set_theme(app: AppHandle, state: State<'_, Arc<SharedAppState>>, theme: Strin
     state.config.write().theme = next;
     let _ = state.config.read().save();
     if let Some(win) = app.get_webview_window("settings") {
-        if let Ok(hwnd) = win.hwnd() {
-            apply_window_titlebar_theme(HWND(hwnd.0 as *mut _), is_dark);
-        }
+        apply_settings_native_theme(&win, is_dark);
     }
     let snapshot = state.ui.read().clone();
     let _ = app.emit("state-changed", snapshot);
@@ -278,9 +336,9 @@ fn take_screenshot(state: State<'_, Arc<SharedAppState>>) {
 
 #[tauri::command]
 fn open_screenshot_folder() {
-    let dir = crate::engine::screenshot::screenshot_output_dir();
+    let dir = screenshot_output_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+    open_folder_in_file_manager(&dir);
 }
 
 #[tauri::command]
@@ -301,14 +359,10 @@ fn set_launch_at_startup(state: State<'_, Arc<SharedAppState>>, enabled: bool) {
 #[tauri::command]
 fn reset_all_config(app: AppHandle, state: State<'_, Arc<SharedAppState>>) {
     if let Some(win) = app.get_webview_window("toolbar") {
-        if let Ok(hwnd) = win.hwnd() {
-            set_window_exclude_from_capture(HWND(hwnd.0 as *mut _), true);
-        }
+        apply_toolbar_capture_exclusion(&win, true);
     }
     if let Some(win) = app.get_webview_window("settings") {
-        if let Ok(hwnd) = win.hwnd() {
-            apply_window_titlebar_theme(HWND(hwnd.0 as *mut _), true);
-        }
+        apply_settings_native_theme(&win, true);
     }
     state.send_cmd(EngineCommand::ResetAllConfig);
 }
@@ -322,7 +376,7 @@ fn reset_toolbar_position(app: AppHandle, state: State<'_, Arc<SharedAppState>>)
 fn open_config_folder() {
     let dir = config_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+    open_folder_in_file_manager(&dir);
 }
 
 fn is_position_on_monitors(monitors: &[MonitorInfo], x: i32, y: i32) -> bool {
@@ -371,9 +425,7 @@ fn open_settings_window(app: AppHandle, state: State<'_, Arc<SharedAppState>>) {
         }
         state.send_cmd(EngineCommand::PrepareForSettings);
         let is_dark = state.ui.read().theme != "light";
-        if let Ok(hwnd) = win.hwnd() {
-            apply_window_titlebar_theme(HWND(hwnd.0 as *mut _), is_dark);
-        }
+        apply_settings_native_theme(&win, is_dark);
         let _ = win.set_always_on_top(true);
         let _ = win.show();
         let _ = win.unminimize();
@@ -508,9 +560,7 @@ fn setup_tray(app: &AppHandle, shared: Arc<SharedAppState>) -> tauri::Result<()>
                 shared.send_cmd(EngineCommand::PrepareForSettings);
                 if let Some(win) = app.get_webview_window("settings") {
                     let is_dark = shared.ui.read().theme != "light";
-                    if let Ok(hwnd) = win.hwnd() {
-                        apply_window_titlebar_theme(HWND(hwnd.0 as *mut _), is_dark);
-                    }
+                    apply_settings_native_theme(&win, is_dark);
                     let _ = win.set_always_on_top(true);
                     let _ = win.show();
                     let _ = win.unminimize();
@@ -596,18 +646,16 @@ pub fn run() {
             toggle_toolbar_visibility,
         ])
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
             setup_tray(app.handle(), shared_for_setup.clone())?;
             engine::start_overlay_engine(app.handle().clone(), shared_for_setup.clone());
 
             if let Some(toolbar) = app.get_webview_window("toolbar") {
                 let _ = toolbar.set_focusable(false);
                 let hide_from_cap = shared_for_setup.config.read().hide_toolbar_from_capture;
-                if let Ok(hwnd) = toolbar.hwnd() {
-                    let raw = HWND(hwnd.0 as *mut _);
-                    shared_for_setup.set_toolbar_hwnd(hwnd.0 as isize);
-                    apply_toolbar_no_activate(raw);
-                    set_window_exclude_from_capture(raw, hide_from_cap);
-                }
+                apply_toolbar_native_setup(&toolbar, &shared_for_setup, hide_from_cap);
 
                 let saved_pos = shared_for_setup.config.read().toolbar_position;
                 let mons = shared_for_setup.ui.read().monitors.clone();
@@ -635,12 +683,9 @@ pub fn run() {
             }
 
             if let Some(settings) = app.get_webview_window("settings") {
-                if let Ok(hwnd) = settings.hwnd() {
-                    let raw = HWND(hwnd.0 as *mut _);
-                    shared_for_setup.set_settings_hwnd(hwnd.0 as isize);
-                    let is_dark = shared_for_setup.config.read().theme != "light";
-                    apply_window_titlebar_theme(raw, is_dark);
-                }
+                register_settings_hwnd(&settings, &shared_for_setup);
+                let is_dark = shared_for_setup.config.read().theme != "light";
+                apply_settings_native_theme(&settings, is_dark);
                 let settings_clone = settings.clone();
                 settings.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
