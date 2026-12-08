@@ -13,7 +13,6 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
-  Sparkles,
   Sun,
   X,
   ZoomIn,
@@ -33,7 +32,7 @@ const HOTKEY_FIELDS: { action: string; desc: string }[] = [
   { action: "toggle_freeze", desc: "一键定格 / 恢复当前屏幕画面" },
   { action: "toggle_spotlight", desc: "开启 / 关闭聚光灯聚焦" },
   { action: "spotlight_box", desc: "框选固定聚光灯区域 / 恢复跟随" },
-  { action: "toggle_live_output", desc: "开启 / 关闭「Bandicam 区域画框 + 直播输出窗」" },
+  { action: "toggle_live_output", desc: "开启 / 关闭「自定义区域画框 + 直播输出窗」" },
   { action: "screenshot", desc: "一键截取带放大/聚光灯/标注的纯净画面" },
 ];
 
@@ -136,41 +135,41 @@ export const SettingsApp: React.FC = () => {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-slate-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 select-none overflow-hidden">
-      <header className="shrink-0 flex items-center justify-between border-b border-zinc-200 dark:border-white/10 px-5 py-3.5 bg-white dark:bg-zinc-950">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight">BMVP Marker 设置中心</h1>
+      <header className="shrink-0 flex items-center justify-between gap-3 border-b border-zinc-200 dark:border-white/10 px-5 py-3.5 bg-white dark:bg-zinc-950">
+        <div className="min-w-0">
+          <h1 className="text-lg font-semibold tracking-tight">SpotInk · 划重点 设置中心</h1>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Windows 屏幕标注与直播共享工具 · M4 正式发行版（自动记忆全部配置）
+            Windows 屏幕标注与直播共享工具（自动记忆全部配置）
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30">
-            <ShieldCheck className="w-3.5 h-3.5" />
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs whitespace-nowrap shrink-0 bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30">
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
             {store.hide_toolbar_from_capture ? "工具条防入镜已开启" : "工具条未防入镜"}
           </span>
           <button
             onClick={() => store.setTheme(isDark ? "light" : "dark")}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-200 dark:border-white/10 transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs whitespace-nowrap shrink-0 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-200 dark:border-white/10 transition-colors"
             title={isDark ? "当前：黑夜模式，点击切换为白天模式" : "当前：白天模式，点击切换为黑夜模式"}
           >
             {isDark ? (
               <>
-                <Sun className="w-3.5 h-3.5 text-amber-400" />
+                <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span>白天</span>
               </>
             ) : (
               <>
-                <Moon className="w-3.5 h-3.5 text-sky-600" />
+                <Moon className="w-3.5 h-3.5 text-sky-600 shrink-0" />
                 <span>黑夜</span>
               </>
             )}
           </button>
           <button
             onClick={() => store.closeSettings()}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-200 dark:border-white/10 transition-colors"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs whitespace-nowrap shrink-0 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-200 dark:border-white/10 transition-colors"
             title="关闭设置窗口 (Esc)"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3.5 h-3.5 shrink-0" />
             <span>关闭</span>
           </button>
         </div>
@@ -236,14 +235,14 @@ export const SettingsApp: React.FC = () => {
           )}
         </div>
         <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-          开启后将弹出独立不透明合成窗口「BMVP 直播共享输出」，在 OBS / 抖音直播伴侣中添加「窗口采集」选中即可屏蔽桌面其余隐私。
+          开启后将弹出独立不透明合成窗口「SpotInk 直播共享输出」，在 OBS / 抖音直播伴侣中添加「窗口采集」选中即可屏蔽桌面其余隐私。
         </p>
 
         <div className="grid grid-cols-3 gap-2">
           {(
             [
               { id: "off", label: "关闭（显示器叠加）" },
-              { id: "region", label: "Bandicam 区域画框" },
+              { id: "region", label: "自定义区域画框" },
               { id: "window", label: "单应用窗口绑定" },
             ] as const
           ).map((opt) => (
@@ -407,7 +406,7 @@ export const SettingsApp: React.FC = () => {
         <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
           {store.last_screenshot_path
             ? `已自动复制剪贴板并保存：${store.last_screenshot_path}`
-            : "截图会自动合成底层画面、放大/聚光灯与全部标注，同步写入剪贴板与「图片/BMVP Marker」目录。"}
+            : "截图会自动合成底层画面、放大/聚光灯与全部标注，同步写入剪贴板与「图片/SpotInk」目录。"}
         </div>
       </section>
 
@@ -456,7 +455,7 @@ export const SettingsApp: React.FC = () => {
           <div>
             <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">锁定放大镜 / 缩放视口位置</div>
             <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              进入标注模式时会自动锁定以便直接圈画；开启此项可在鼠标穿透态也固定放大位置
+              开启后将固定当前放大镜 / 缩放视口位置不再跟随鼠标（也可按 Ctrl+Alt+P 快速切换）
             </div>
           </div>
           <input
@@ -897,14 +896,6 @@ export const SettingsApp: React.FC = () => {
           ))}
         </div>
       </section>
-
-      {/* Release Status Notice */}
-      <footer className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 flex items-center gap-2.5 text-xs text-emerald-800 dark:bg-emerald-950/30 dark:border-emerald-500/25 dark:text-emerald-200">
-        <Sparkles className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-        <span>
-          BMVP Marker M1–M4 已全部完成：所有外观、显示器选择、区域画框与自定义热键均自动保存至本地配置，重启后自动恢复。
-        </span>
-      </footer>
       </main>
     </div>
   );

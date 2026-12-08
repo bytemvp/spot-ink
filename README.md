@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="./src-tauri/icons/icon.svg" alt="BMVP Marker Logo" width="84" height="84" />
+  <img src="./src-tauri/icons/icon.svg" alt="SpotInk Logo" width="84" height="84" />
 </p>
 
-# BMVP Marker
+# SpotInk
 
-[![CI](https://github.com/bytemvp/bmvp-marker/actions/workflows/ci.yml/badge.svg)](https://github.com/bytemvp/bmvp-marker/actions/workflows/ci.yml)
-[![Release](https://github.com/bytemvp/bmvp-marker/actions/workflows/release.yml/badge.svg)](https://github.com/bytemvp/bmvp-marker/actions/workflows/release.yml)
+[![CI](https://github.com/bytemvp/spot-ink/actions/workflows/ci.yml/badge.svg)](https://github.com/bytemvp/spot-ink/actions/workflows/ci.yml)
+[![Release](https://github.com/bytemvp/spot-ink/actions/workflows/release.yml/badge.svg)](https://github.com/bytemvp/spot-ink/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 **English** | [简体中文](./README.zh-CN.md)
 
-A lightweight **real-time screen annotation, single-window GPU sub-pixel zoom, spotlight focus, and live-streaming composite tool** for Windows 10/11 presenters, instructors, and technical streamers. Inspired by Bandicam's intuitive region frame workflow, it integrates seamlessly with **OBS Studio** and **Douyin Live Companion**.
+A lightweight **real-time screen annotation, single-window GPU sub-pixel zoom, spotlight focus, and live-streaming composite tool** for Windows 10/11 presenters, instructors, and technical streamers. Built with Tauri v2, Rust, and Direct2D/DXGI, it integrates seamlessly with **OBS Studio** and **Douyin Live Companion**.
 
 ## Core Features
 
@@ -26,13 +26,13 @@ A lightweight **real-time screen annotation, single-window GPU sub-pixel zoom, s
 - **Spotlight Focus**:
   - Supports both cursor-following and custom box-selected fixed regions with circle/rectangle shapes, adjustable dim opacity, and edge feathering.
 - **Live Share Output (OBS / Douyin Window Capture)**:
-  - **Bandicam-Style Region Frame**: Hollow, draggable/resizable capture frame with **16:9 landscape, 9:16 portrait, and Free** aspect presets plus common resolution presets.
+  - **Custom Region Capture Frame**: Hollow, draggable/resizable capture frame with **16:9 landscape, 9:16 portrait, and Free** aspect presets plus common resolution presets.
   - **Single-Window Binding**: Filters and binds a specific top-level application window (`PrintWindow`) to keep desktop notifications and private windows isolated even when occluded.
   - **Opaque Composite Output Window**: Dedicated `DXGI_SWAP_EFFECT_FLIP_DISCARD` window that prevents minimization freeze (`SC_MINIMIZE` -> `HWND_BOTTOM`) and supports one-click send-to-bottom.
 - **One-Click Annotated Screenshot**:
-  - GPU offscreen compositor merges the desktop/region background, zoom/spotlight effects, and vector annotations to both the Windows clipboard (`CF_DIB`) and PNG files under `%USERPROFILE%\Pictures\BMVP Marker\`.
+  - GPU offscreen compositor merges the desktop/region background, zoom/spotlight effects, and vector annotations to both the Windows clipboard (`CF_DIB`) and PNG files under `%USERPROFILE%\Pictures\SpotInk\`.
 - **Persistence, Themes & Customization**:
-  - Automatically persists appearance settings (including Light/Dark theme synced with the native Win32 titlebar), 6 customizable palette swatches, monitor selection, region frame geometry, and 14 global hotkeys with conflict detection to `%APPDATA%\BMVP Marker\config.json`, plus Windows startup toggle.
+  - Automatically persists appearance settings (including Light/Dark theme synced with the native Win32 titlebar), 6 customizable palette swatches, monitor selection, region frame geometry, and 14 global hotkeys with conflict detection to `%APPDATA%\SpotInk\config.json`, plus Windows startup toggle.
 
 ## Default Shortcuts
 
@@ -75,7 +75,7 @@ pnpm run build
 # Run Rust unit tests
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# Build Release binary and portable ZIP package (dist-portable/BMVP-Marker-v*-win64/)
+# Build Release binary and portable ZIP package (dist-portable/SpotInk-v*-win64/)
 pnpm run package:portable
 ```
 
@@ -95,7 +95,7 @@ git push origin v0.1.0
 See [docs/architecture-and-roadmap.md](./docs/architecture-and-roadmap.md) for detailed design documentation and milestones.
 
 ```text
-bmvp-marker/
+spotink/
 ├── .github/workflows/       # CI checks & automated Windows Release workflows
 ├── docs/                    # Architecture specs and milestone roadmap
 ├── scripts/                 # Portable ZIP packaging & high-DPI icon generation scripts

@@ -4,14 +4,14 @@
 
 ### 1.1 产品愿景
 
-打造一款面向 Windows 10/11 直播讲师、技术主播与软件演示者的**轻量级实时屏幕标注、放大、聚焦与直播共享工具**。产品汲取 Bandicam 直观的屏幕画框与涂鸦交互体验，深度适配 **OBS Studio** 与 **抖音直播伴侣**，在极低 CPU/GPU 占用下实现“主播可见控制面板、观众只看纯净演示画面”的专业级直播效果。
+打造一款面向 Windows 10/11 直播讲师、技术主播与软件演示者的**轻量级实时屏幕标注、放大、聚焦与直播共享工具**。产品提供直观的屏幕区域画框与涂鸦交互体验，深度适配 **OBS Studio** 与 **抖音直播伴侣**，在极低 CPU/GPU 占用下实现“主播可见控制面板、观众只看纯净演示画面”的专业级直播效果。
 
 ### 1.2 核心需求决策矩阵
 
 | 维度 | 最终选型与设计决策 |
 | :--- | :--- |
 | **运行平台** | Windows 10 / 11 专属（启用 Per-Monitor DPI V2，原生对接 Win32 / D3D11 / WGC） |
-| **直播共享集成** | **双模式输出**：<br>① **桌面透明叠加层模式**：适配 OBS / 抖音直播伴侣「显示器采集」，悬浮工具栏默认开启 `WDA_EXCLUDEFROMCAPTURE` 防入镜；<br>② **专属「直播共享画框 / 合成输出窗口」模式**：支持 Bandicam 风格可拖拽区域画框（内置 16:9 横屏 / 9:16 抖音竖屏 / 自由比例）或单应用窗口绑定，输出干净合成窗口供 OBS / 抖音直播伴侣「窗口采集」，彻底隔离桌面隐私。 |
+| **直播共享集成** | **双模式输出**：<br>① **桌面透明叠加层模式**：适配 OBS / 抖音直播伴侣「显示器采集」，悬浮工具栏默认开启 `WDA_EXCLUDEFROMCAPTURE` 防入镜；<br>② **专属「直播共享画框 / 合成输出窗口」模式**：支持可拖拽缩放的区域画框（内置 16:9 横屏 / 9:16 抖音竖屏 / 自由比例）或单应用窗口绑定，输出干净合成窗口供 OBS / 抖音直播伴侣「窗口采集」，彻底隔离桌面隐私。 |
 | **产品边界** | 专注标注、放大、聚焦、直播共享合成 + **一键带标注截图**（不内置视频编码录屏，避免抢占直播编码资源）。 |
 | **技术栈** | **Rust 原生底层引擎**（`windows-rs` + Win32 + Direct3D 11 + Direct2D + DirectComposition + Windows.Graphics.Capture） + **Tauri v2 Web 前端**（React + TypeScript + Tailwind CSS 深色磨砂 UI）。 |
 | **放大功能** | **实时动态 60fps 放大**（支持「局部跟随放大镜」与「全屏平滑缩放」两种形态） + **一键定格（Freeze）开关**。 |
@@ -55,7 +55,7 @@ flowchart TD
     subgraph WindowsRoles["四大原生窗口角色"]
         W_Overlay["OverlayWindow (目标屏全屏透明叠加层)"]
         W_Toolbar["ToolbarWindow (Tauri 悬浮条 + WDA_EXCLUDEFROMCAPTURE)"]
-        W_Frame["RegionFrameWindow (Bandicam 虚线框 + WDA_EXCLUDEFROMCAPTURE)"]
+        W_Frame["RegionFrameWindow (区域虚线画框 + WDA_EXCLUDEFROMCAPTURE)"]
         W_Output["LiveOutputWindow (无边框 D3D11 合成输出窗)"]
     end
 
@@ -196,7 +196,7 @@ flowchart TD
 ## 5. 推荐代码目录结构（Tauri v2 + Rust Workspace）
 
 ```text
-bmvp-marker/
+spotink/
 ├── docs/
 │   └── architecture-and-roadmap.md      # 本架构与路线图文档
 ├── package.json
@@ -291,7 +291,7 @@ bmvp-marker/
   - 拖动视频或滚动代码页面时，局部放大镜与全屏缩放保持 60fps 流畅动态刷新且无递归镜像闪烁；
   - 开启定格后可稳定在静止画面上圈点，解除定格后画面瞬时恢复实时同步。
 
-### M3：直播共享双模式核心（Bandicam 区域画框 + 单窗绑定 + 合成输出 + 一键截图）
+### M3：直播共享双模式核心（自定义区域画框 + 单窗绑定 + 合成输出 + 一键截图）
 - **开发交付项**：
   1. 实现 `RegionFrameWindow`（可拖拽、边缘手柄缩放的半透明虚线框 + 顶部迷你控制条，支持 16:9 / 9:16 抖音竖屏 / 自由比例锁定与常用分辨率预设）。
   2. 实现应用窗口枚举器与单窗口 WGC 绑定采集（标注坐标自动相对绑定窗口对齐）。

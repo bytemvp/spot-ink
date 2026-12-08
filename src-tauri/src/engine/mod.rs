@@ -465,14 +465,12 @@ impl EngineRuntime {
     }
 
     fn refresh_input_capture_state(&self) {
-        let capture_mouse = self.drawing_mode
-            || self.effects.spotlight_selecting
-            || self.effects.zoom_mode == ZoomMode::Fullscreen;
+        let capture_mouse = self.drawing_mode || self.effects.spotlight_selecting;
         set_overlay_click_through(self.hwnd, !capture_mouse);
     }
 
     fn sync_drawing_hotkeys(&self) {
-        if self.drawing_mode || self.effects.zoom_mode == ZoomMode::Fullscreen {
+        if self.drawing_mode {
             register_drawing_hotkeys(self.hwnd);
         } else {
             unregister_drawing_hotkeys(self.hwnd);
@@ -530,10 +528,6 @@ impl EngineRuntime {
         self.effects.focus_norm = (cx, cy);
         self.effects.zoom_locked = false;
         self.effects.zoom_mode = mode;
-
-        if mode == ZoomMode::Fullscreen && !self.active_tool.is_drawing_tool() {
-            self.active_tool = ToolKind::Pen;
-        }
 
         self.refresh_input_capture_state();
         self.sync_drawing_hotkeys();
@@ -1309,9 +1303,6 @@ impl EngineRuntime {
             HK_ESC => {
                 if self.effects.spotlight_selecting {
                     self.cancel_spotlight_box_select();
-                } else if self.effects.zoom_mode == ZoomMode::Fullscreen {
-                    self.set_zoom_mode(ZoomMode::Off);
-                    self.set_drawing_mode(false);
                 } else {
                     self.set_drawing_mode(false);
                 }
@@ -1392,17 +1383,10 @@ impl EngineRuntime {
             return;
         }
 
-        if !self.drawing_mode && self.effects.zoom_mode != ZoomMode::Fullscreen {
+        if !self.drawing_mode {
             return;
         }
-        if self.effects.zoom_mode == ZoomMode::Fullscreen && !self.drawing_mode {
-            self.drawing_mode = true;
-            if !self.active_tool.is_drawing_tool() {
-                self.active_tool = ToolKind::Pen;
-            }
-        }
-        if self.effects.zoom_mode != ZoomMode::Off && !self.effects.zoom_locked {
-            self.effects.zoom_locked = true;
+        if self.effects.zoom_mode != ZoomMode::Off {
             self.effects.current_zoom_factor = self.effects.target_zoom_factor;
         }
         unsafe {
@@ -1542,12 +1526,6 @@ impl EngineRuntime {
             }
             self.annotations.cancel_draft();
             self.render_now();
-        } else if self.effects.zoom_mode != ZoomMode::Off && self.effects.zoom_locked {
-            self.effects.zoom_locked = false;
-            self.sync_ui();
-        } else if self.effects.zoom_mode == ZoomMode::Fullscreen {
-            self.set_zoom_mode(ZoomMode::Off);
-            self.set_drawing_mode(false);
         } else {
             if !self.drawing_mode {
                 return;
@@ -1558,8 +1536,7 @@ impl EngineRuntime {
 
     fn on_mouse_wheel(&mut self, wparam: WPARAM) {
         let ctrl_held = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
-        let allow_plain_wheel = self.effects.zoom_mode == ZoomMode::Fullscreen;
-        if !ctrl_held && !allow_plain_wheel {
+        if !ctrl_held {
             return;
         }
         let raw_delta = (wparam.0 >> 16) as u16 as i16;
@@ -1698,12 +1675,12 @@ pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
     }
 
     std::thread::Builder::new()
-        .name("bmvp-overlay-engine".to_string())
+        .name("spotink-overlay-engine".to_string())
         .spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
             let hinstance = GetModuleHandleW(None).unwrap_or_default();
-            let class_name = w!("BmvpOverlayWindowClass");
+            let class_name = w!("SpotInkOverlayWindowClass");
 
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -1803,7 +1780,7 @@ pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
                     | WS_EX_TRANSPARENT
                     | WS_EX_NOACTIVATE,
                 class_name,
-                w!("BMVP Overlay"),
+                w!("SpotInk Overlay"),
                 WS_POPUP,
                 initial_mon.x,
                 initial_mon.y,

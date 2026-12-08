@@ -1,12 +1,12 @@
 [package]
-name = "bmvp_marker"
-version = "0.1.6"
-description = "Bandicam-inspired screen annotation and live-streaming overlay for Windows"
-authors = ["BMVP"]
+name = "spotink"
+version = "0.2.0"
+description = "Lightweight screen annotation, GPU zoom, and live-streaming overlay for Windows"
+authors = ["bytemvp"]
 edition = "2021"
 
 [lib]
-name = "bmvp_marker_lib"
+name = "spotink_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

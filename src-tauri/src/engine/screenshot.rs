@@ -19,14 +19,14 @@ extern "system" {
     fn GetLocalTime(lp_system_time: *mut SYSTEMTIME);
 }
 
-/// Returns `%USERPROFILE%\Pictures\BMVP Marker` (falling back to temp dir).
+/// Returns `%USERPROFILE%\Pictures\SpotInk` (falling back to temp dir).
 pub fn screenshot_output_dir() -> PathBuf {
     if let Ok(profile) = std::env::var("USERPROFILE") {
         if !profile.trim().is_empty() {
-            return PathBuf::from(profile).join("Pictures").join("BMVP Marker");
+            return PathBuf::from(profile).join("Pictures").join("SpotInk");
         }
     }
-    std::env::temp_dir().join("BMVP Marker")
+    std::env::temp_dir().join("SpotInk")
 }
 
 /// Builds a bottom-up 32bpp BGRA `CF_DIB` payload (`BITMAPINFOHEADER` + pixel rows) for the Win32 Clipboard.
@@ -141,7 +141,7 @@ pub fn save_and_copy_screenshot(frame: &CapturedFrame) -> Option<String> {
         GetLocalTime(&mut st);
     }
     let filename = format!(
-        "BMVP_{:04}{:02}{:02}_{:02}{:02}{:02}_{:03}.png",
+        "SpotInk_{:04}{:02}{:02}_{:02}{:02}{:02}_{:03}.png",
         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds
     );
     let out_path = dir.join(filename);

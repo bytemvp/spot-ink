@@ -22,11 +22,10 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    GetWindowLongPtrW, PostMessageW, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
+    GetWindowLongPtrW, IsIconic, PostMessageW, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HICON, HWND_BOTTOM, HWND_NOTOPMOST,
-    LR_DEFAULTCOLOR, SC_MINIMIZE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
-    SW_SHOWNOACTIVATE, WM_CLOSE, WM_CREATE, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW,
-    WS_OVERLAPPEDWINDOW,
+    LR_DEFAULTCOLOR, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_RESTORE,
+    SW_SHOWNOACTIVATE, WM_CLOSE, WM_CREATE, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 
 struct OutputWndState {
@@ -35,8 +34,8 @@ struct OutputWndState {
 }
 
 /// Opaque Flip-Model D3D11 output window (`DXGI_SWAP_EFFECT_FLIP_DISCARD`) for OBS Studio and
-/// Douyin Live Companion Window Capture. Never sets `WDA_EXCLUDEFROMCAPTURE`, and converts
-/// minimize requests into `HWND_BOTTOM` placement so live streams never freeze.
+/// Douyin Live Companion Window Capture. Never sets `WDA_EXCLUDEFROMCAPTURE`, allows normal
+/// Windows minimize (skipping swapchain presents while iconic), and supports manual send-to-bottom.
 pub struct LiveOutputWindow {
     hwnd: HWND,
     wnd_state: Box<OutputWndState>,
@@ -58,7 +57,7 @@ impl LiveOutputWindow {
         region: RegionRect,
     ) -> Result<Self> {
         unsafe {
-            let class_name = w!("BmvpLiveOutputClass");
+            let class_name = w!("SpotInkLiveOutputClass");
             let icon_large = CreateIconFromResourceEx(
                 include_bytes!("../../icons/128x128.png"),
                 true,
@@ -98,7 +97,7 @@ impl LiveOutputWindow {
             let hwnd = CreateWindowExW(
                 Default::default(),
                 class_name,
-                w!("BMVP 直播共享输出（OBS / 抖音窗口采集）"),
+                w!("SpotInk 直播共享输出（OBS / 抖音窗口采集）"),
                 WS_OVERLAPPEDWINDOW,
                 wx,
                 wy,
@@ -218,6 +217,10 @@ impl LiveOutputWindow {
                 );
             }
             self.visible = true;
+        } else if unsafe { IsIconic(self.hwnd).as_bool() } {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
         }
     }
 
@@ -247,6 +250,9 @@ impl LiveOutputWindow {
     pub fn reset_position(&self, monitors: &[MonitorInfo], active_mon: &MonitorInfo, region: RegionRect) {
         let (wx, wy, ww, wh) = compute_initial_output_rect(monitors, active_mon, region);
         unsafe {
+            if IsIconic(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            }
             let _ = SetWindowPos(
                 self.hwnd,
                 HWND_NOTOPMOST,
@@ -268,6 +274,9 @@ impl LiveOutputWindow {
         effects: &EffectState,
         mon: &MonitorInfo,
     ) -> Result<()> {
+        if unsafe { IsIconic(self.hwnd).as_bool() } {
+            return Ok(());
+        }
         self.ensure_size()?;
         let out_w = self.width as f32;
         let out_h = self.height as f32;
@@ -348,22 +357,6 @@ unsafe extern "system" fn live_output_wnd_proc(
     let state = &mut *ptr;
 
     match msg {
-        WM_SYSCOMMAND => {
-            if (wparam.0 & 0xFFF0) == SC_MINIMIZE as usize {
-                // Prevent DWM frame freeze when OBS / Douyin captures this window.
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_BOTTOM,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-                return LRESULT(0);
-            }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        }
         WM_SIZE => {
             let w = (lparam.0 & 0xFFFF) as u32;
             let h = ((lparam.0 >> 16) & 0xFFFF) as u32;

@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 pub const WM_APP_CMD: u32 = WM_APP + 1;
 /// Custom Win32 message posted from the conditional mouse wheel hook when Ctrl+Wheel adjusts zoom/spotlight.
 pub const WM_APP_WHEEL_ADJUST: u32 = WM_APP + 2;
-/// Custom Win32 message posted when the Bandicam region frame is dragged or resized.
+/// Custom Win32 message posted when the capture region frame is dragged or resized.
 pub const WM_APP_REGION_CHANGED: u32 = WM_APP + 3;
 /// Custom Win32 message posted when the user closes the LiveOutputWindow directly.
 pub const WM_APP_LIVE_OUTPUT_CLOSED: u32 = WM_APP + 4;

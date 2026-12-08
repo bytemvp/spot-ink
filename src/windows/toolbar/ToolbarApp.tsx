@@ -349,7 +349,7 @@ export const ToolbarApp: React.FC = () => {
                 ? "bg-sky-100 text-sky-700 ring-1 ring-sky-500/60 dark:bg-sky-500/25 dark:text-sky-300 dark:ring-sky-400/60"
                 : "text-zinc-700 hover:bg-zinc-200/80 hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-white"
             }`}
-            title="局部跟随放大镜 (Ctrl+Shift+Z，进入标注后左键落笔自动锁定并可直接在放大区内画图，右键解锁移动)"
+            title="局部跟随放大镜 (Ctrl+Shift+Z，Ctrl+滚轮调倍率，Alt+滚轮调大小；切换标注工具可直接圈画)"
           >
             <Search className="w-4 h-4" />
           </button>
@@ -362,7 +362,7 @@ export const ToolbarApp: React.FC = () => {
                 ? "bg-sky-100 text-sky-700 ring-1 ring-sky-500/60 dark:bg-sky-500/25 dark:text-sky-300 dark:ring-sky-400/60"
                 : "text-zinc-700 hover:bg-zinc-200/80 hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-white/10 dark:hover:text-white"
             }`}
-            title="全屏平滑缩放 (Ctrl+Alt+Z：滚轮直接调倍率，左键拖拽直接标注并锁定视口，右键解锁平移，Esc退出)"
+            title="全屏平滑缩放 (Ctrl+Alt+Z，Ctrl+滚轮调倍率；切换标注工具可直接标注，右键/Esc 退出绘制并保留放大)"
           >
             <ZoomIn className="w-4 h-4" />
           </button>
@@ -443,8 +443,8 @@ export const ToolbarApp: React.FC = () => {
                 }`}
                 title={
                   store.zoom_locked
-                    ? "放大位置已锁定（右键或点击此处可解锁继续移动，Ctrl+Alt+P）"
-                    : "跟随鼠标移动（左键画图时自动锁定，或点击此处手动锁定，Ctrl+Alt+P）"
+                    ? "放大位置已锁定（点击此处或按 Ctrl+Alt+P 恢复跟随鼠标）"
+                    : "跟随鼠标移动（划笔拖拽期间保持稳定，点击此处或按 Ctrl+Alt+P 固定位置）"
                 }
               >
                 {zoomEffectivelyLocked ? (
@@ -512,7 +512,7 @@ export const ToolbarApp: React.FC = () => {
             title={
               liveActive
                 ? "关闭直播共享输出窗 (Ctrl+Shift+O)"
-                : "开启 Bandicam 区域画框 + 纯净直播合成输出窗 (Ctrl+Shift+O，供 OBS/抖音窗口采集)"
+                : "开启自定义区域画框 + 纯净直播合成输出窗 (Ctrl+Shift+O，供 OBS/抖音窗口采集)"
             }
           >
             <Cast className="w-4 h-4" />

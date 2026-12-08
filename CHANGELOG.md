@@ -1,13 +1,25 @@
 # Changelog
 
-All notable changes to **BMVP Marker** are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
-所有对 **BMVP Marker** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
+All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
+所有对 **SpotInk · 划重点** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
 
 ## [Unreleased]
 
-## [v0.1.6] - 2026-12-02
+## [v0.2.0] - 2026-12-08
+
+### Changed / 变更
+- **EN**: Renamed the project from `BMVP Marker` to **SpotInk** (`SpotInk · 划重点`, `spotink.exe`, identifier `com.bytemvp.spotink`, config/screenshot dirs under `SpotInk`) and updated the repository links to `bytemvp/spot-ink`.
+- **中文**：正式更名为 **SpotInk · 划重点**（可执行文件更新为 `spotink.exe`，应用标识为 `com.bytemvp.spotink`，配置与截图目录迁移至 `SpotInk`），同步将仓库链接切换为 `bytemvp/spot-ink`。
+- **EN**: Removed all third-party trademark references across UI copy, code comments, CI workflows, and docs.
+- **中文**：全仓清理界面、注释、构建脚本及文档中的第三方品牌名称表述，改为中性的「自定义区域画框」。
 
 ### Fixed / 修复
+- **EN**: Allowed the Live Share output window to minimize normally to the taskbar (skipping swapchain presents while iconic) while retaining manual send-to-bottom.
+- **中文**：允许「SpotInk 直播共享输出」窗口正常最小化到任务栏（最小化期间自动跳过画面呈现），并保留手动置底按钮。
+- **EN**: Aligned both Local Lens and Fullscreen Zoom annotation interactions with Spotlight behavior (default click-through, manual drawing toggle, steady viewport while dragging without permanent auto-lock, and single right-click / `Esc` exit back to click-through without closing zoom).
+- **中文**：将「局部放大镜」与「全屏缩放」下的标注交互统一对齐聚光灯逻辑（开启默认穿透、手动切入绘制态、拖拽画笔不自动锁死视口、右键/`Esc` 一步退回穿透且保留放大效果）。
+- **EN**: Widened default Settings window to `860×680` (`minWidth: 780`) with non-wrapping header controls and removed `M1–M4` development milestone notices.
+- **中文**：加宽设置中心默认尺寸至 `860×680`（最小 `780×560`）并防止顶部按钮折行，清理界面中残留的 `M1–M4` 阶段提示文案。
 - **EN**: Fixed blank white desktop shortcut icons after installation caused by relative `+4` jumps crossing the multi-instruction `SetLnkAppUserModelId` macro in `src-tauri/windows/hooks.nsi`; switched to `LogicLib` `${If} ${FileExists}`, deployed a versioned standalone `app-icon-${VERSION}.ico` for shortcuts and registry `DisplayIcon`, and triggered `SHChangeNotify` on install/uninstall to flush Windows Shell icon caches.
 - **中文**：修复 `src-tauri/windows/hooks.nsi` 中 `IfFileExists ... 0 +4` 相对跳转越过 `SetLnkAppUserModelId` 多指令宏导致的安装后桌面快捷方式白图标问题；改用 `LogicLib` 的 `${If} ${FileExists}` 条件判断，释放独立版本化图标 `app-icon-${VERSION}.ico` 并更新桌面/开始菜单快捷方式及注册表 `DisplayIcon`，安装与卸载后调用 `SHChangeNotify` 刷新 Windows Shell 图标缓存。
 
@@ -57,10 +69,10 @@ All notable changes to **BMVP Marker** are documented in this file. Format follo
 - **EN**: Initial complete M1–M4 release of BMVP Marker:
   - **M1**: Direct2D/D3D11 fullscreen transparent annotation overlay (pen, highlighter, line, arrow, rect, ellipse, object eraser, `Shift` constraints, undo/redo, and genuine click-through).
   - **M2**: Single-window 60fps DXGI GPU sub-pixel zoom (local lens / fullscreen smooth zoom / freeze / cursor & box-selected spotlight).
-  - **M3**: Bandicam-style region frame, single-window binding, opaque live composite output window (`DXGI_SWAP_EFFECT_FLIP_DISCARD`), and one-click annotated screenshot (`CF_DIB` + WIC PNG).
+  - **M3**: Custom region capture frame, single-window binding, opaque live composite output window (`DXGI_SWAP_EFFECT_FLIP_DISCARD`), and one-click annotated screenshot (`CF_DIB` + WIC PNG).
   - **M4**: Persistent JSON configuration, Windows startup toggle, 14 customizable global hotkeys with conflict detection, and GitHub Actions CI/Release workflows.
 - **中文**：BMVP Marker M1–M4 首个完整发行版：
   - **M1**：Direct2D/D3D11 全屏透明标注叠加层（画笔、荧光笔、直线、箭头、矩形、椭圆、橡皮擦、Shift 约束、撤销/重做与真鼠标穿透）。
   - **M2**：DXGI Desktop Duplication 60fps 单窗丝滑缩放（局部放大镜 / 全屏平滑缩放 / 画面定格 / 聚光灯聚焦与框选）。
-  - **M3**：Bandicam 区域画框与单应用窗口绑定直播共享输出窗、一键带标注截图（同步剪贴板与图片目录）。
+  - **M3**：自定义区域画框与单应用窗口绑定直播共享输出窗、一键带标注截图（同步剪贴板与图片目录）。
   - **M4**：JSON 本地配置持久化、Windows 开机自启、14 项全局快捷键自定义及冲突检测、GitHub Actions CI/Release 自动构建工作流。

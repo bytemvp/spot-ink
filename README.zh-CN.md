@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="./src-tauri/icons/icon.svg" alt="BMVP Marker Logo" width="84" height="84" />
+  <img src="./src-tauri/icons/icon.svg" alt="SpotInk Logo" width="84" height="84" />
 </p>
 
-# BMVP Marker
+# SpotInk · 划重点
 
-[![CI](https://github.com/bytemvp/bmvp-marker/actions/workflows/ci.yml/badge.svg)](https://github.com/bytemvp/bmvp-marker/actions/workflows/ci.yml)
-[![Release](https://github.com/bytemvp/bmvp-marker/actions/workflows/release.yml/badge.svg)](https://github.com/bytemvp/bmvp-marker/actions/workflows/release.yml)
+[![CI](https://github.com/bytemvp/spot-ink/actions/workflows/ci.yml/badge.svg)](https://github.com/bytemvp/spot-ink/actions/workflows/ci.yml)
+[![Release](https://github.com/bytemvp/spot-ink/actions/workflows/release.yml/badge.svg)](https://github.com/bytemvp/spot-ink/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 [English](./README.md) | **简体中文**
 
-面向 Windows 10/11 直播讲师、技术主播与软件演示者的**轻量级实时屏幕标注、单窗口 GPU 亚像素放大、聚光灯聚焦与直播共享工具**。产品借鉴 Bandicam 直观的画框交互，深度兼容 **OBS Studio** 与 **抖音直播伴侣**。
+面向 Windows 10/11 直播讲师、技术主播与软件演示者的**轻量级实时屏幕标注、单窗口 GPU 亚像素放大、聚光灯聚焦与直播共享工具**。提供直观的区域画框与标注交互，深度兼容 **OBS Studio** 与 **抖音直播伴侣**。
 
 ## 核心特性
 
@@ -26,13 +26,13 @@
 - **聚光灯聚焦（Spotlight）**：
   - 支持跟随鼠标与框选固定区域两种模式，圆形/矩形切换、压暗透明度与羽化半径可调，亮区上方可直接叠加标注。
 - **直播共享输出（OBS / 抖音窗口采集）**：
-  - **Bandicam 区域画框**：透明镂空可拖拽/边缘缩放虚线框，支持 **16:9 横屏 / 9:16 抖音竖屏 / 自由比例** 及常用分辨率预设。
+  - **自定义区域画框**：透明镂空可拖拽/边缘缩放虚线框，支持 **16:9 横屏 / 9:16 抖音竖屏 / 自由比例** 及常用分辨率预设。
   - **单应用窗口绑定**：自动过滤并绑定指定桌面应用窗口，遮挡不串画面，彻底隔离桌面隐私。
   - **不透明合成输出窗**：独立 `DXGI_SWAP_EFFECT_FLIP_DISCARD` 窗口，拦截最小化防止 OBS/抖音采集停帧，支持一键置底防遮挡。
 - **一键带标注截图**：
-  - GPU 离屏合成底层画面 + 放大/聚光灯 + 矢量标注，同步写入系统剪贴板并保存 PNG 至 `%USERPROFILE%\Pictures\BMVP Marker\`。
+  - GPU 离屏合成底层画面 + 放大/聚光灯 + 矢量标注，同步写入系统剪贴板并保存 PNG 至 `%USERPROFILE%\Pictures\SpotInk\`。
 - **配置持久化与自定义**：
-  - 自动保存全部外观（含白天/黑夜主题）、6 组自定义色板、显示器偏好、画框位置与 14 项全局快捷键至 `%APPDATA%\BMVP Marker\config.json`，支持热键冲突检测与 Windows 开机自启。
+  - 自动保存全部外观（含白天/黑夜主题）、6 组自定义色板、显示器偏好、画框位置与 14 项全局快捷键至 `%APPDATA%\SpotInk\config.json`，支持热键冲突检测与 Windows 开机自启。
 
 ## 默认快捷键速查
 
@@ -75,7 +75,7 @@ pnpm run build
 # 运行 Rust 单元测试
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# 一键构建 Release 并生成绿色便携包 (dist-portable/BMVP-Marker-v*-win64/)
+# 一键构建 Release 并生成绿色便携包 (dist-portable/SpotInk-v*-win64/)
 pnpm run package:portable
 ```
 
@@ -95,7 +95,7 @@ git push origin v0.1.0
 详细架构设计与开发路线图请参阅 [docs/architecture-and-roadmap.md](./docs/architecture-and-roadmap.md)。
 
 ```text
-bmvp-marker/
+spotink/
 ├── .github/workflows/       # CI 测试与 Windows Release 自动构建流程
 ├── docs/                    # 架构设计文档与里程碑路线图
 ├── scripts/                 # 绿色单文件便携版打包与图标生成脚本

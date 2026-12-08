@@ -443,7 +443,7 @@ fn setup_tray(app: &AppHandle, shared: Arc<SharedAppState>) -> tauri::Result<()>
     let shared_for_click = shared.clone();
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("BMVP Marker - 屏幕标注与直播共享")
+        .tooltip("SpotInk · 划重点 - 屏幕标注与直播共享")
         .on_tray_icon_event(move |tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,

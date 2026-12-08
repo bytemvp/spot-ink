@@ -205,15 +205,15 @@ impl AppConfig {
 pub fn config_dir() -> PathBuf {
     if let Ok(appdata) = std::env::var("APPDATA") {
         if !appdata.trim().is_empty() {
-            return PathBuf::from(appdata).join("BMVP Marker");
+            return PathBuf::from(appdata).join("SpotInk");
         }
     }
     if let Ok(profile) = std::env::var("USERPROFILE") {
         if !profile.trim().is_empty() {
-            return PathBuf::from(profile).join(".bmvp-marker");
+            return PathBuf::from(profile).join(".spotink");
         }
     }
-    std::env::temp_dir().join("BMVP Marker")
+    std::env::temp_dir().join("SpotInk")
 }
 
 pub fn config_file_path() -> PathBuf {
@@ -221,7 +221,7 @@ pub fn config_file_path() -> PathBuf {
 }
 
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const STARTUP_VALUE_NAME: &str = "BMVP Marker";
+const STARTUP_VALUE_NAME: &str = "SpotInk";
 
 /// Enables or disables launch-at-startup under HKCU\...\Run for the current user.
 pub fn apply_windows_startup(enabled: bool) -> bool {
@@ -259,7 +259,7 @@ pub fn apply_windows_startup(enabled: bool) -> bool {
                 ) == ERROR_SUCCESS
             }
         } else {
-            let del = RegDeleteValueW(hkey, w!("BMVP Marker"));
+            let del = RegDeleteValueW(hkey, w!("SpotInk"));
             del == ERROR_SUCCESS || del == ERROR_FILE_NOT_FOUND
         };
 
@@ -283,7 +283,7 @@ pub fn query_windows_startup() -> bool {
         }
         let exists = RegQueryValueExW(
             hkey,
-            w!("BMVP Marker"),
+            w!("SpotInk"),
             None,
             None,
             None,

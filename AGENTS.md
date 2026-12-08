@@ -1,25 +1,25 @@
 # AGENTS.md
 
-Guidance for coding agents and contributors working in `bmvp-marker` (`BMVP Marker`, a Windows 10/11 screen annotation, GPU live zoom, spotlight, and live-streaming composite tool built with Tauri v2 + Rust + Direct3D11/Direct2D).
+Guidance for coding agents and contributors working in `spotink` (`SpotInk · 划重点`, a Windows 10/11 screen annotation, GPU live zoom, spotlight, and live-streaming composite tool built with Tauri v2 + Rust + Direct3D11/Direct2D).
 
 ## Architecture Boundary
 
 - **Control Plane (WebView / TypeScript)** (`src/`): React 18 + TypeScript + Tailwind + Zustand UI for the floating `toolbar` and `settings` windows only. Communicates with Rust solely via low-frequency typed Tauri commands and `state-changed` events (`src/ipc/bridge.ts`, `src/stores/useMarkerStore.ts`).
-- **Native Engine (Rust / Win32 / GPU)** (`src-tauri/src/`): Dedicated `"bmvp-overlay-engine"` thread (`src-tauri/src/engine/mod.rs`) owns all mouse hooks, global hotkeys, DPI V2 coordinate mapping, DXGI/window capture, Direct2D rendering, `RegionFrameWindow`, `LiveOutputWindow`, and `ScreenshotService`.
+- **Native Engine (Rust / Win32 / GPU)** (`src-tauri/src/`): Dedicated `"spotink-overlay-engine"` thread (`src-tauri/src/engine/mod.rs`) owns all mouse hooks, global hotkeys, DPI V2 coordinate mapping, DXGI/window capture, Direct2D rendering, `RegionFrameWindow`, `LiveOutputWindow`, and `ScreenshotService`.
 - **Rule**: Never route high-frequency mouse move events, frame ticks, zoom transforms, or canvas rendering through WebView IPC.
 
 ## Key Modules
 
 - `src-tauri/src/state.rs`: `SharedAppState`, `UiStateSnapshot`, `EngineCommand`, and custom Win32 messages (`WM_APP_CMD`, `WM_APP_WHEEL_ADJUST`, `WM_APP_REGION_CHANGED`, `WM_APP_LIVE_OUTPUT_CLOSED`).
-- `src-tauri/src/config/settings.rs`: `AppConfig` persisted atomically to `%APPDATA%\BMVP Marker\config.json` + HKCU Windows startup registry helpers.
+- `src-tauri/src/config/settings.rs`: `AppConfig` persisted atomically to `%APPDATA%\SpotInk\config.json` + HKCU Windows startup registry helpers.
 - `src-tauri/src/engine/annotation.rs`: Normalized vector primitives (`0.0..1.0`), Bezier smoothing, `Shift` constraints, object eraser, 100-step undo/redo.
 - `src-tauri/src/engine/effects.rs`: Pure `f32` sub-pixel `FloatRect`, `ZoomViewTransform`, frame-rate-independent exponential smoothing (`step_animation`), spotlight/zoom state.
 - `src-tauri/src/engine/dxgi_capture.rs`: Zero-copy `IDXGIOutputDuplication` -> `ID3D11Texture2D` -> `ID2D1Bitmap1`.
 - `src-tauri/src/engine/render.rs`: Unified 4-layer GPU compositor shared across `OverlayWindow`, `LiveOutputWindow`, and offscreen `render_screenshot_frame`.
-- `src-tauri/src/engine/region_frame.rs`: Bandicam-style `UpdateLayeredWindow` draggable/resizable frame (`alpha=0` click-through interior, `WDA_EXCLUDEFROMCAPTURE`).
+- `src-tauri/src/engine/region_frame.rs`: Hollow `UpdateLayeredWindow` draggable/resizable capture frame (`alpha=0` click-through interior, `WDA_EXCLUDEFROMCAPTURE`).
 - `src-tauri/src/engine/window_capture.rs`: Top-level window enumeration (`DWMWA_EXTENDED_FRAME_BOUNDS`) + persistent-DIB `PrintWindow(PW_RENDERFULLCONTENT)` cropped to visible bounds.
 - `src-tauri/src/engine/live_output.rs`: Opaque `DXGI_SWAP_EFFECT_FLIP_DISCARD` window for OBS/Douyin Window Capture (converts minimize to `HWND_BOTTOM`).
-- `src-tauri/src/engine/screenshot.rs`: Win32 Clipboard `CF_DIB` + WIC PNG saver (`%USERPROFILE%\Pictures\BMVP Marker\`).
+- `src-tauri/src/engine/screenshot.rs`: Win32 Clipboard `CF_DIB` + WIC PNG saver (`%USERPROFILE%\Pictures\SpotInk\`).
 - `src-tauri/src/engine/hotkey.rs`: Customizable accelerator parser, internal duplicate check, `RegisterHotKey` OS conflict reporting, and conditional `WH_MOUSE_LL` wheel hook.
 
 ## Build, Test & Packaging Commands
@@ -43,7 +43,7 @@ CI workflows live in `.github/workflows/ci.yml` and `.github/workflows/release.y
    - `OverlayWindow` sets `WDA_EXCLUDEFROMCAPTURE` ONLY when `LiveDxgi` zoom or `LiveShareMode` (`Region`/`Window`) is active; keep `WDA_NONE` for OBS Monitor Capture modes.
    - `ToolbarWindow` defaults to `WDA_EXCLUDEFROMCAPTURE`.
    - `RegionFrameWindow` always sets `WDA_EXCLUDEFROMCAPTURE`.
-   - `LiveOutputWindow` must NEVER set `WDA_EXCLUDEFROMCAPTURE` and must NEVER minimize (`SC_MINIMIZE` -> `HWND_BOTTOM`).
+   - `LiveOutputWindow` must NEVER set `WDA_EXCLUDEFROMCAPTURE`, allows normal minimize (skipping SwapChain presents while minimized), and provides explicit send-to-bottom (`HWND_BOTTOM`).
 6. **Engine Loop Idle Power**: Use blocking `GetMessageW` when `needs_vsync_loop()` is false (0% idle CPU), and `PeekMessageW` + `DwmFlush()` only while zoom/spotlight animation or live streaming is active.
 7. **Frontend Layout Invariants**:
    - `index.html` keeps `body` `overflow-hidden` for the transparent `ToolbarApp`, so `SettingsApp` must use `h-screen w-screen flex flex-col overflow-hidden` with an inner `flex-1 min-h-0 overflow-y-auto` scroll container.

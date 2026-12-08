@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    bmvp_marker_lib::run();
+    spotink_lib::run();
 }

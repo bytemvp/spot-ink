@@ -589,7 +589,7 @@ pub struct RegionFrameWindow {
 impl RegionFrameWindow {
     pub fn new(hinstance: HMODULE, notify_hwnd: HWND, monitor: &MonitorInfo) -> Option<Self> {
         unsafe {
-            let class_name = w!("BmvpRegionFrameClass");
+            let class_name = w!("SpotInkRegionFrameClass");
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(region_frame_wnd_proc),
@@ -623,7 +623,7 @@ impl RegionFrameWindow {
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                 class_name,
-                w!("BMVP Region Frame"),
+                w!("SpotInk Region Frame"),
                 WS_POPUP,
                 wx,
                 wy,

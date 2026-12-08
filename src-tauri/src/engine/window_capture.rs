@@ -78,7 +78,7 @@ pub fn enumerate_bindable_windows() -> Vec<BindableWindowInfo> {
         if title.is_empty()
             || title == "Program Manager"
             || title == "Windows Input Experience"
-            || title.starts_with("BMVP ")
+            || title.starts_with("SpotInk")
         {
             return BOOL(1);
         }
