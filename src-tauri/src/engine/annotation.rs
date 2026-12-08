@@ -73,6 +73,7 @@ pub struct AnnotationEngine {
     undo_stack: Vec<HistoryAction>,
     redo_stack: Vec<HistoryAction>,
     next_id: u64,
+    revision: u64,
 }
 
 impl AnnotationEngine {
@@ -83,6 +84,7 @@ impl AnnotationEngine {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             next_id: 1,
+            revision: 0,
         }
     }
 
@@ -104,6 +106,11 @@ impl AnnotationEngine {
 
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn begin_stroke(
@@ -137,6 +144,7 @@ impl AnnotationEngine {
             color,
             stroke_width,
         });
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn update_stroke(
@@ -161,6 +169,7 @@ impl AnnotationEngine {
                     }
                 }
                 points.push(current);
+                self.revision = self.revision.wrapping_add(1);
                 true
             }
             AnnotationShape::Line { start, end } | AnnotationShape::Arrow { start, end } => {
@@ -169,6 +178,7 @@ impl AnnotationEngine {
                 } else {
                     current
                 };
+                self.revision = self.revision.wrapping_add(1);
                 true
             }
             AnnotationShape::Rect { start, end } | AnnotationShape::Ellipse { start, end } => {
@@ -177,6 +187,7 @@ impl AnnotationEngine {
                 } else {
                     current
                 };
+                self.revision = self.revision.wrapping_add(1);
                 true
             }
         }
@@ -186,6 +197,7 @@ impl AnnotationEngine {
         let Some(mut item) = self.draft.take() else {
             return false;
         };
+        self.revision = self.revision.wrapping_add(1);
 
         // Ignore accidental tiny clicks without meaningful movement for geometric shapes.
         let valid = match &mut item.shape {
@@ -222,7 +234,11 @@ impl AnnotationEngine {
     }
 
     pub fn cancel_draft(&mut self) -> bool {
-        self.draft.take().is_some()
+        let had = self.draft.take().is_some();
+        if had {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        had
     }
 
     /// Erases the topmost annotation intersecting `pt` within `hit_radius_px`.
@@ -243,6 +259,7 @@ impl AnnotationEngine {
                     index: idx,
                     item: removed,
                 });
+                self.revision = self.revision.wrapping_add(1);
                 return true;
             }
         }
@@ -250,8 +267,11 @@ impl AnnotationEngine {
     }
 
     pub fn undo(&mut self) -> bool {
-        self.draft = None;
+        let had_draft = self.draft.take().is_some();
         let Some(action) = self.undo_stack.pop() else {
+            if had_draft {
+                self.revision = self.revision.wrapping_add(1);
+            }
             return false;
         };
         match &action {
@@ -269,12 +289,16 @@ impl AnnotationEngine {
             }
         }
         self.redo_stack.push(action);
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        self.draft = None;
+        let had_draft = self.draft.take().is_some();
         let Some(action) = self.redo_stack.pop() else {
+            if had_draft {
+                self.revision = self.revision.wrapping_add(1);
+            }
             return false;
         };
         match &action {
@@ -291,16 +315,21 @@ impl AnnotationEngine {
             }
         }
         self.undo_stack.push(action);
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
     pub fn clear(&mut self) -> bool {
-        self.draft = None;
+        let had_draft = self.draft.take().is_some();
         if self.items.is_empty() {
+            if had_draft {
+                self.revision = self.revision.wrapping_add(1);
+            }
             return false;
         }
         let snapshot = std::mem::take(&mut self.items);
         self.push_undo(HistoryAction::Clear(snapshot));
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -497,5 +526,37 @@ mod tests {
         // Undo restores erased item
         assert!(eng.undo());
         assert_eq!(eng.len(), 1);
+    }
+
+    #[test]
+    fn revision_increments_across_stroke_undo_redo_and_clear() {
+        let mut eng = AnnotationEngine::new();
+        let w = 1920.0;
+        let h = 1080.0;
+        let mut prev = eng.revision();
+        assert_eq!(prev, 0);
+
+        eng.begin_stroke(ToolKind::Line, NormPoint::from_px(10.0, 10.0, w, h), ColorRgba::default(), 4.0);
+        assert!(eng.revision() > prev);
+        prev = eng.revision();
+
+        assert!(eng.update_stroke(NormPoint::from_px(120.0, 120.0, w, h), false, w, h));
+        assert!(eng.revision() > prev);
+        prev = eng.revision();
+
+        assert!(eng.end_stroke(w, h));
+        assert!(eng.revision() > prev);
+        prev = eng.revision();
+
+        assert!(eng.undo());
+        assert!(eng.revision() > prev);
+        prev = eng.revision();
+
+        assert!(eng.redo());
+        assert!(eng.revision() > prev);
+        prev = eng.revision();
+
+        assert!(eng.clear());
+        assert!(eng.revision() > prev);
     }
 }

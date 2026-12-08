@@ -28,6 +28,29 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/128x128.png");
     println!("cargo:rerun-if-changed=windows/hooks.nsi");
     println!("cargo:rerun-if-changed=Info.plist");
+    println!("cargo:rerun-if-changed=src/engine/macos/native_bridge.h");
+    println!("cargo:rerun-if-changed=src/engine/macos/native_bridge.m");
+
+    #[cfg(target_os = "macos")]
+    {
+        cc::Build::new()
+            .file("src/engine/macos/native_bridge.m")
+            .flag("-fobjc-arc")
+            .flag("-mmacosx-version-min=12.3")
+            .compile("spotink_macos_bridge");
+
+        for fw in [
+            "Cocoa",
+            "QuartzCore",
+            "CoreGraphics",
+            "CoreVideo",
+            "CoreMedia",
+            "ApplicationServices",
+            "ScreenCaptureKit",
+        ] {
+            println!("cargo:rustc-link-lib=framework={fw}");
+        }
+    }
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let attrs = if target_os == "windows" {

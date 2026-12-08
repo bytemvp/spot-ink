@@ -140,7 +140,11 @@ export const SettingsApp: React.FC = () => {
         <div className="min-w-0">
           <h1 className="text-lg font-semibold tracking-tight">SpotInk · 划重点 设置中心</h1>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Windows 屏幕标注与直播共享工具（自动记忆全部配置）
+            {store.platform === "macos"
+              ? "macOS 屏幕标注与直播共享工具（自动记忆全部配置）"
+              : store.platform === "linux"
+                ? `Linux (${store.display_server.toUpperCase()}) 屏幕标注与直播共享工具（自动记忆全部配置）`
+                : "Windows 屏幕标注与直播共享工具（自动记忆全部配置）"}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -177,6 +181,69 @@ export const SettingsApp: React.FC = () => {
       </header>
 
       <main className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4 settings-scroll">
+        {store.platform === "macos" &&
+          (!store.screen_recording_granted || !store.accessibility_granted) && (
+            <section className="rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/35 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-medium text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span>macOS 系统权限引导（授予后功能完整生效）</span>
+                </div>
+                <button
+                  onClick={() => store.checkPlatformPermissions()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs whitespace-nowrap shrink-0 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 dark:text-amber-200 dark:border-amber-500/40"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  重新检测
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="flex items-center justify-between rounded-lg bg-white/80 dark:bg-zinc-900/60 border border-amber-200 dark:border-white/10 px-3 py-2">
+                  <div>
+                    <div className="font-medium text-zinc-900 dark:text-zinc-100">
+                      屏幕录制 {store.screen_recording_granted ? "✅ 已授权" : "⚠️ 未授权"}
+                    </div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      用于 60fps 实时缩放、定格、单窗采集与截图
+                    </div>
+                  </div>
+                  {!store.screen_recording_granted && (
+                    <button
+                      onClick={() => store.openPermissionSettings("screen_recording")}
+                      className="px-2 py-1 rounded-md text-[11px] whitespace-nowrap shrink-0 bg-amber-600 hover:bg-amber-500 text-white"
+                    >
+                      前往授权
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center justify-between rounded-lg bg-white/80 dark:bg-zinc-900/60 border border-amber-200 dark:border-white/10 px-3 py-2">
+                  <div>
+                    <div className="font-medium text-zinc-900 dark:text-zinc-100">
+                      辅助功能 {store.accessibility_granted ? "✅ 已授权" : "⚠️ 未授权"}
+                    </div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      用于穿透态全局快捷键与 Ctrl+滚轮调节
+                    </div>
+                  </div>
+                  {!store.accessibility_granted && (
+                    <button
+                      onClick={() => store.openPermissionSettings("accessibility")}
+                      className="px-2 py-1 rounded-md text-[11px] whitespace-nowrap shrink-0 bg-amber-600 hover:bg-amber-500 text-white"
+                    >
+                      前往授权
+                    </button>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+        {store.platform_notice && (
+          <div className="rounded-xl bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/30 px-4 py-2.5 text-xs text-sky-800 dark:text-sky-200">
+            {store.platform_notice}
+          </div>
+        )}
+
         {/* Monitor Selection */}
       <section className="rounded-xl bg-white dark:bg-zinc-900/70 border border-zinc-200 dark:border-white/10 p-4 space-y-3">
         <div className="flex items-center justify-between">

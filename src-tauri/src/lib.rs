@@ -41,7 +41,13 @@ fn apply_toolbar_native_setup(win: &WebviewWindow, shared: &Arc<SharedAppState>,
             set_window_exclude_from_capture(raw, exclude);
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = shared;
+        crate::engine::macos::configure_toolbar_window(win);
+        let _ = win.set_content_protected(exclude);
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         let _ = shared;
         let _ = win.set_content_protected(exclude);
@@ -379,6 +385,37 @@ fn open_config_folder() {
     open_folder_in_file_manager(&dir);
 }
 
+#[tauri::command]
+fn check_platform_permissions(app: AppHandle, state: State<'_, Arc<SharedAppState>>) {
+    #[cfg(target_os = "macos")]
+    {
+        let (sr, ax) = crate::engine::macos::permissions::check_permissions();
+        let snapshot = {
+            let mut ui = state.ui.write();
+            ui.screen_recording_granted = sr;
+            ui.accessibility_granted = ax;
+            ui.clone()
+        };
+        let _ = app.emit("state-changed", snapshot);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, state);
+    }
+}
+
+#[tauri::command]
+fn open_permission_settings(kind: String) {
+    #[cfg(target_os = "macos")]
+    {
+        crate::engine::macos::permissions::open_permission_settings(&kind);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = kind;
+    }
+}
+
 fn is_position_on_monitors(monitors: &[MonitorInfo], x: i32, y: i32) -> bool {
     if x < -10000 || y < -10000 {
         return false;
@@ -641,6 +678,8 @@ pub fn run() {
             reset_all_config,
             reset_toolbar_position,
             open_config_folder,
+            check_platform_permissions,
+            open_permission_settings,
             open_settings_window,
             close_settings_window,
             toggle_toolbar_visibility,

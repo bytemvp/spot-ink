@@ -3,6 +3,9 @@ use crate::config::settings::{
 };
 use crate::engine::annotation::AnnotationEngine;
 use crate::engine::effects::EffectState;
+use crate::engine::gpu_compositor::{
+    render_screenshot_cpu_fallback, save_and_copy_screenshot, CompositorSceneInput, GpuCompositor,
+};
 use crate::engine::hotkey::{default_hotkey_map, validate_hotkey_change};
 use crate::state::{
     EngineCommand, LiveShareMode, MonitorInfo, RegionAspectPreset, RegionRect, SharedAppState,
@@ -11,6 +14,7 @@ use crate::state::{
 use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 fn discover_monitors(app: &AppHandle) -> Vec<MonitorInfo> {
@@ -108,6 +112,9 @@ struct CrossPlatformRuntime {
     hotkeys: BTreeMap<String, String>,
     hotkey_conflicts: BTreeMap<String, String>,
     hotkey_error: Option<String>,
+    last_screenshot_path: Option<String>,
+    last_screenshot_at: u64,
+    compositor: Option<GpuCompositor>,
     quit_requested: bool,
 }
 
@@ -189,9 +196,87 @@ impl CrossPlatformRuntime {
             ui.hotkeys = self.hotkeys.clone();
             ui.hotkey_conflicts = self.hotkey_conflicts.clone();
             ui.hotkey_error = self.hotkey_error.clone();
+            ui.last_screenshot_path = self.last_screenshot_path.clone();
+            ui.last_screenshot_at = self.last_screenshot_at;
             ui.clone()
         };
         let _ = self.app.emit("state-changed", snapshot);
+    }
+
+    fn ensure_compositor(&mut self) -> Option<&mut GpuCompositor> {
+        if self.compositor.is_none() {
+            match GpuCompositor::new() {
+                Ok(comp) => self.compositor = Some(comp),
+                Err(err) => {
+                    eprintln!("GpuCompositor init failed, falling back to CPU: {}", err);
+                }
+            }
+        }
+        self.compositor.as_mut()
+    }
+
+    fn take_screenshot(&mut self) {
+        let mon = self.current_monitor();
+        let source_rect_local = if self.live_share_mode == LiveShareMode::Region {
+            let sx = (self.region_rect.x - mon.x) as f32;
+            let sy = (self.region_rect.y - mon.y) as f32;
+            Some((
+                sx,
+                sy,
+                self.region_rect.width.max(1) as f32,
+                self.region_rect.height.max(1) as f32,
+            ))
+        } else {
+            None
+        };
+        let (out_w, out_h) = match source_rect_local {
+            Some((_, _, w, h)) => (w.round().max(1.0) as u32, h.round().max(1.0) as u32),
+            None => (mon.width.max(1) as u32, mon.height.max(1) as u32),
+        };
+
+        let frame_res = if self.ensure_compositor().is_some() {
+            let input = CompositorSceneInput {
+                out_width: out_w,
+                out_height: out_h,
+                source_rect_local,
+                use_window_frame: false,
+                opaque_composite: true,
+                engine: &self.annotations,
+                effects: &self.effects,
+                monitor: &mon,
+            };
+            self.compositor
+                .as_mut()
+                .expect("compositor initialized")
+                .render_screenshot_frame(&input)
+        } else {
+            Err("no gpu compositor".to_string())
+        };
+
+        let frame = match frame_res {
+            Ok(f) => f,
+            Err(_) => {
+                let input = CompositorSceneInput {
+                    out_width: out_w,
+                    out_height: out_h,
+                    source_rect_local,
+                    use_window_frame: false,
+                    opaque_composite: true,
+                    engine: &self.annotations,
+                    effects: &self.effects,
+                    monitor: &mon,
+                };
+                render_screenshot_cpu_fallback(&input, None)
+            }
+        };
+
+        if let Ok(path) = save_and_copy_screenshot(&frame) {
+            self.last_screenshot_path = Some(path.to_string_lossy().to_string());
+            self.last_screenshot_at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+        }
     }
 
     fn handle_command(&mut self, cmd: EngineCommand) {
@@ -348,8 +433,8 @@ impl CrossPlatformRuntime {
             EngineCommand::RefreshWindowList
             | EngineCommand::BindWindow(_)
             | EngineCommand::SendLiveOutputToBottom
-            | EngineCommand::ResetLiveOutputPosition
-            | EngineCommand::TakeScreenshot => {}
+            | EngineCommand::ResetLiveOutputPosition => {}
+            EngineCommand::TakeScreenshot => self.take_screenshot(),
             EngineCommand::SetHotkey(action, combo) => {
                 match validate_hotkey_change(&self.hotkeys, &action, &combo) {
                     Ok(normalized) => {
@@ -481,6 +566,9 @@ pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
                 hotkeys: cfg.hotkeys,
                 hotkey_conflicts: BTreeMap::new(),
                 hotkey_error: None,
+                last_screenshot_path: None,
+                last_screenshot_at: 0,
+                compositor: None,
                 quit_requested: false,
             };
 

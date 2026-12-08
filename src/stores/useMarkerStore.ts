@@ -64,6 +64,8 @@ interface MarkerStore extends UiStateSnapshot {
   resetAllConfig: () => Promise<void>;
   resetToolbarPosition: () => Promise<void>;
   openConfigFolder: () => Promise<void>;
+  checkPlatformPermissions: () => Promise<void>;
+  openPermissionSettings: (kind: "screen_recording" | "accessibility") => Promise<void>;
   openSettings: () => Promise<void>;
   closeSettings: () => Promise<void>;
 }
@@ -196,6 +198,8 @@ export const useMarkerStore = create<MarkerStore>((set) => ({
   resetAllConfig: () => api.resetAllConfig(),
   resetToolbarPosition: () => api.resetToolbarPosition(),
   openConfigFolder: () => api.openConfigFolder(),
+  checkPlatformPermissions: () => api.checkPlatformPermissions(),
+  openPermissionSettings: (kind) => api.openPermissionSettings(kind),
   openSettings: () => api.openSettingsWindow(),
   closeSettings: () => api.closeSettingsWindow(),
 }));

@@ -1,14 +1,18 @@
 pub mod annotation;
 #[cfg(target_os = "windows")]
 pub mod capture;
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
 mod cross_platform;
 #[cfg(target_os = "windows")]
 pub mod dxgi_capture;
 pub mod effects;
+#[cfg(any(not(target_os = "windows"), test))]
+pub mod gpu_compositor;
 pub mod hotkey;
 #[cfg(target_os = "windows")]
 pub mod live_output;
+#[cfg(any(target_os = "macos", test))]
+pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod monitor;
 #[cfg(target_os = "windows")]
@@ -22,10 +26,12 @@ pub mod window_capture;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-#[cfg(not(target_os = "windows"))]
-pub use cross_platform::start_overlay_engine;
 #[cfg(target_os = "windows")]
 pub use win_impl::start_overlay_engine;
+#[cfg(target_os = "macos")]
+pub use macos::start_overlay_engine;
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+pub use cross_platform::start_overlay_engine;
 
 #[cfg(target_os = "windows")]
 mod win_impl {

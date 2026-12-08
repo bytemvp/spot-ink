@@ -75,11 +75,7 @@ pub fn default_platform_permissions() -> (bool, bool, Option<String>) {
     }
     #[cfg(target_os = "macos")]
     {
-        (
-            false,
-            false,
-            Some("macOS 原生 GPU 覆盖层引擎将在后续阶段接入，当前已支持工具条、配置持久化与开机自启。".to_string()),
-        )
+        (false, false, None)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {

@@ -162,6 +162,9 @@ export const api = {
   resetAllConfig: () => invoke<void>("reset_all_config"),
   resetToolbarPosition: () => invoke<void>("reset_toolbar_position"),
   openConfigFolder: () => invoke<void>("open_config_folder"),
+  checkPlatformPermissions: () => invoke<void>("check_platform_permissions"),
+  openPermissionSettings: (kind: "screen_recording" | "accessibility") =>
+    invoke<void>("open_permission_settings", { kind }),
   openSettingsWindow: () => invoke<void>("open_settings_window"),
   closeSettingsWindow: () => invoke<void>("close_settings_window"),
   onStateChanged: (cb: (state: UiStateSnapshot) => void): Promise<UnlistenFn> =>
