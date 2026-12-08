@@ -41,7 +41,7 @@ mod runtime {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-    use tauri::{AppHandle, Emitter, WebviewWindow};
+    use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
     pub fn configure_toolbar_window(win: &WebviewWindow) {
         if let Ok(ns_win) = win.ns_window() {
