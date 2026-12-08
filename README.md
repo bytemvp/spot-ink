@@ -68,59 +68,6 @@ A lightweight **real-time screen annotation, single-window GPU sub-pixel zoom, s
 | Direct Tool Switch (Drawing Mode) | `1` – `7` | 1 Pen, 2 Highlighter, 3 Line, 4 Arrow, 5 Rect, 6 Ellipse, 7 Eraser |
 | Undo / Redo / Wheel Adjust | `Ctrl + Z` / `Ctrl + Y` / `Ctrl + Wheel` | macOS drawing undo/redo supports `Cmd + Z` / `Cmd + Shift + Z`; `Alt/Option + Wheel` resizes local lens |
 
-## Local Development & Build
-
-### Prerequisites
-- **All platforms**: Node.js 22+ & pnpm 12 (`corepack enable`), Rust stable toolchain
-- **Windows**: Windows 10 / 11 (x64), Edge WebView2 Runtime, MSVC Build Tools
-- **macOS**: macOS 12.3+ (Xcode Command Line Tools)
-- **Linux**: `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `libx11-dev`, `libxext-dev`, `libxrandr-dev`, `libxcomposite-dev`, `libxi-dev`, `libxrender-dev`, `patchelf`, `rpm`
-
-### Common Commands
-
-```bash
-# Install frontend dependencies
-pnpm install
-
-# Start development server (Vite 127.0.0.1:14210 + Tauri native host)
-pnpm tauri dev
-
-# Type-check and build frontend production bundle
-pnpm run build
-
-# Run Rust unit tests
-cargo test --manifest-path src-tauri/Cargo.toml
-
-# Build Release binary and portable ZIP package (dist-portable/SpotInk-v*-win64/)
-pnpm run package:portable
-```
-
-### Publishing a GitHub Release
-
-The repository includes `.github/workflows/ci.yml` and `.github/workflows/release.yml`:
-- Pushes to `main` and pull requests automatically run frontend checks, Rust unit tests, and compilation checks.
-- Pushing a `v*` tag builds Windows (NSIS + Portable ZIP), macOS (`aarch64.dmg` + `x64.dmg`), and Linux (`.AppImage` + `.deb` + `.rpm`) bundles in parallel with `SHA256SUMS.txt` and publishes a GitHub Release:
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-## Architecture & Directory Layout
-
-See [docs/architecture-and-roadmap.md](./docs/architecture-and-roadmap.md) for detailed design documentation and milestones.
-
-```text
-spotink/
-├── .github/workflows/       # 3-OS CI checks & cross-platform Release workflows
-├── docs/                    # Architecture specs and milestone roadmap
-├── scripts/                 # Portable ZIP packaging & high-DPI icon generation (ICO/PNG/ICNS)
-├── src/                     # Tauri v2 control plane (React + TypeScript + Tailwind + Zustand)
-└── src-tauri/src/           # Rust native engines (DirectX/Win32, shared wgpu compositor, macOS ObjC, Linux X11/Wayland)
-    ├── config/              # Cross-platform JSON settings & autostart (Registry / LaunchAgent / XDG)
-    └── engine/              # Windows engine, gpu_compositor, macos/, linux/
-```
-
 ## Changelog
 
 See [CHANGELOG.md](./CHANGELOG.md) for the full release history in English and Chinese.

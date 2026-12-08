@@ -55,15 +55,17 @@ pub fn capture_monitor_snapshot(mon: &MonitorInfo) -> Option<CapturedFrame> {
         let mut ok = false;
 
         if blt_ok {
-            let mut bmi = BITMAPINFO::default();
-            bmi.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                // Negative height requests top-down scanlines matching Direct2D memory layout.
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    // Negative height requests top-down scanlines matching Direct2D memory layout.
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
 
@@ -78,7 +80,7 @@ pub fn capture_monitor_snapshot(mon: &MonitorInfo) -> Option<CapturedFrame> {
             );
             if lines > 0 {
                 // Force alpha = 255 for opaque premultiplied D2D bitmap rendering.
-                for px in buffer.chunks_exact_mut(4) {
+                for px in buffer.as_chunks_mut::<4>().0 {
                     px[3] = 255;
                 }
                 ok = true;

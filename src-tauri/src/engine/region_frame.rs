@@ -343,7 +343,7 @@ impl FrameWindowState {
             DragHandle::Bottom
         } else if near_t && in_x && ly >= HEADER_H - 4 {
             DragHandle::Top
-        } else if lx >= rx1 && lx <= rx2 && ly >= 0 && ly < HEADER_H {
+        } else if lx >= rx1 && lx <= rx2 && (0..HEADER_H).contains(&ly) {
             DragHandle::Move
         } else {
             DragHandle::None
@@ -366,14 +366,16 @@ impl FrameWindowState {
             if hdc_mem.is_invalid() {
                 return false;
             }
-            let mut bmi = BITMAPINFO::default();
-            bmi.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let mut bits: *mut std::ffi::c_void = null_mut();
@@ -450,7 +452,7 @@ impl FrameWindowState {
             let ry2 = wh - PAD;
 
             // Header bar (opaque dark slate; interior remains 100% alpha=0 click-through)
-            let bar_w = (rx2 - rx1).min(460).max(200);
+            let bar_w = (rx2 - rx1).clamp(200, 460);
             let bar_x1 = rx1;
             let bar_x2 = (bar_x1 + bar_w).min(rx2);
             fill_rect(buf, bar_x1, 2, bar_x2, HEADER_H - 1, 32, 24, 24, 242);

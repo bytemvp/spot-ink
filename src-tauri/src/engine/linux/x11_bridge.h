@@ -65,7 +65,6 @@ uint64_t spotink_x11_overlay_create(
 void spotink_x11_overlay_set_geometry(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
 void spotink_x11_overlay_set_click_through(void *ctx, uint8_t click_through);
 void spotink_x11_overlay_set_visible(void *ctx, uint8_t visible);
-void spotink_x11_overlay_destroy(void *ctx);
 
 uint64_t spotink_x11_region_create(
     void *ctx,

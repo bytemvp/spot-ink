@@ -68,59 +68,6 @@
 | 绘制态内工具直达 | `1` ~ `7` | 1画笔 2荧光笔 3直线 4箭头 5矩形 6圆形 7橡皮 |
 | 撤销 / 重做 / 滚轮调参 | `Ctrl + Z` / `Ctrl + Y` / `Ctrl+滚轮` | macOS 绘制态原生支持 `Cmd + Z` / `Cmd + Shift + Z`；`Alt/Option + 滚轮` 调放大镜尺寸 |
 
-## 本地开发与构建
-
-### 环境要求
-- **通用**：Node.js 22+ & pnpm 12（`corepack enable`）、Rust Stable 工具链
-- **Windows**：Windows 10 / 11 (x64)、Edge WebView2 Runtime、MSVC Build Tools
-- **macOS**：macOS 12.3+（Xcode Command Line Tools）
-- **Linux**：`libwebkit2gtk-4.1-dev`、`libayatana-appindicator3-dev`、`libx11-dev`、`libxext-dev`、`libxrandr-dev`、`libxcomposite-dev`、`libxi-dev`、`libxrender-dev`、`patchelf`、`rpm`
-
-### 常用命令
-
-```bash
-# 安装前端依赖
-pnpm install
-
-# 启动开发环境（Vite 127.0.0.1:14210 + Tauri 原生宿主）
-pnpm tauri dev
-
-# 前端类型检查与构建
-pnpm run build
-
-# 运行 Rust 单元测试
-cargo test --manifest-path src-tauri/Cargo.toml
-
-# 一键构建 Release 并生成绿色便携包 (dist-portable/SpotInk-v*-win64/)
-pnpm run package:portable
-```
-
-### 发布 GitHub Release
-
-项目内置 `.github/workflows/ci.yml` 与 `.github/workflows/release.yml`：
-- 推送代码至 `main` 或提交 PR 时自动执行前端检查、Rust 单元测试与构建验证。
-- 推送 `v*` 版本标签时自动并行构建 Windows（NSIS + 便携 ZIP）、macOS（`aarch64.dmg` + `x64.dmg`）与 Linux（`.AppImage` + `.deb` + `.rpm`）安装包及统一 `SHA256SUMS.txt` 并发布 Release：
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-## 技术架构与目录
-
-详细架构设计与开发路线图请参阅 [docs/architecture-and-roadmap.md](./docs/architecture-and-roadmap.md)。
-
-```text
-spotink/
-├── .github/workflows/       # 三端 CI 测试与全平台 Release 自动构建流程
-├── docs/                    # 架构设计文档与里程碑路线图
-├── scripts/                 # 便携版打包与多格式图标生成脚本 (ICO/PNG/ICNS)
-├── src/                     # Tauri v2 前端控制面 (React + TypeScript + Tailwind + Zustand)
-└── src-tauri/src/           # Rust 多端原生引擎 (DirectX/Win32, wgpu 合成器, macOS ObjC, Linux X11/Wayland)
-    ├── config/              # 跨平台 JSON 配置持久化与开机自启 (Registry / LaunchAgent / XDG)
-    └── engine/              # Windows 引擎、gpu_compositor/、macos/、linux/
-```
-
 ## 更新日志
 
 各版本的详细变更记录请参阅 [CHANGELOG.md](./CHANGELOG.md)。

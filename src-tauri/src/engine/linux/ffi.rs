@@ -97,8 +97,6 @@ extern "C" {
     pub fn spotink_x11_overlay_set_geometry(ctx: *mut c_void, x: i32, y: i32, w: i32, h: i32);
     pub fn spotink_x11_overlay_set_click_through(ctx: *mut c_void, click_through: u8);
     pub fn spotink_x11_overlay_set_visible(ctx: *mut c_void, visible: u8);
-    #[allow(dead_code)]
-    pub fn spotink_x11_overlay_destroy(ctx: *mut c_void);
 
     pub fn spotink_x11_region_create(
         ctx: *mut c_void,

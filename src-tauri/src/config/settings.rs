@@ -194,8 +194,7 @@ impl AppConfig {
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("config.json");
         let tmp = dir.join("config.json.tmp");
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         std::fs::write(&tmp, json)?;
         if std::fs::rename(&tmp, &path).is_err() {
             std::fs::copy(&tmp, &path)?;
@@ -218,7 +217,7 @@ pub fn config_dir() -> PathBuf {
                 return PathBuf::from(profile).join(".spotink");
             }
         }
-        return std::env::temp_dir().join("SpotInk");
+        std::env::temp_dir().join("SpotInk")
     }
 
     #[cfg(target_os = "macos")]
@@ -231,7 +230,7 @@ pub fn config_dir() -> PathBuf {
                     .join("SpotInk");
             }
         }
-        return std::env::temp_dir().join("SpotInk");
+        std::env::temp_dir().join("SpotInk")
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -246,7 +245,7 @@ pub fn config_dir() -> PathBuf {
                 return PathBuf::from(home).join(".config").join("spotink");
             }
         }
-        return std::env::temp_dir().join("spotink");
+        std::env::temp_dir().join("spotink")
     }
 }
 
@@ -263,7 +262,7 @@ pub fn screenshot_output_dir() -> PathBuf {
                 return PathBuf::from(profile).join("Pictures").join("SpotInk");
             }
         }
-        return std::env::temp_dir().join("SpotInk");
+        std::env::temp_dir().join("SpotInk")
     }
 
     #[cfg(target_os = "macos")]
@@ -273,7 +272,7 @@ pub fn screenshot_output_dir() -> PathBuf {
                 return PathBuf::from(home).join("Pictures").join("SpotInk");
             }
         }
-        return std::env::temp_dir().join("SpotInk");
+        std::env::temp_dir().join("SpotInk")
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -288,7 +287,7 @@ pub fn screenshot_output_dir() -> PathBuf {
                 return PathBuf::from(home).join("Pictures").join("SpotInk");
             }
         }
-        return std::env::temp_dir().join("SpotInk");
+        std::env::temp_dir().join("SpotInk")
     }
 }
 
@@ -516,9 +515,11 @@ mod tests {
 
     #[test]
     fn config_round_trip_and_partial_deserialization_preserve_defaults() {
-        let mut cfg = AppConfig::default();
-        cfg.color_hex = "#38BDF8".to_string();
-        cfg.stroke_width = 6.0;
+        let mut cfg = AppConfig {
+            color_hex: "#38BDF8".to_string(),
+            stroke_width: 6.0,
+            ..Default::default()
+        };
         cfg.palette[0] = "#FF00AA".to_string();
         cfg.hotkeys
             .insert("screenshot".to_string(), "Ctrl+Alt+S".to_string());

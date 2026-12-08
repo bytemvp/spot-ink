@@ -1560,7 +1560,7 @@ impl X11EngineRuntime {
 
         if self.live_share_mode == LiveShareMode::Window {
             self.window_capture_tick = self.window_capture_tick.wrapping_add(1);
-            if self.window_capture_tick % 2 == 0 {
+            if self.window_capture_tick.is_multiple_of(2) {
                 self.poll_window_capture();
             }
         }

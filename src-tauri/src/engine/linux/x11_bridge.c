@@ -219,6 +219,14 @@ void *spotink_x11_init(void) {
     return ctx;
 }
 
+static void overlay_destroy(SpotInkX11Ctx *ctx) {
+    if (ctx->overlay_win) {
+        XDestroyWindow(ctx->dpy, ctx->overlay_win);
+        ctx->overlay_win = 0;
+        XFlush(ctx->dpy);
+    }
+}
+
 void spotink_x11_shutdown(void *raw) {
     if (!raw) return;
     SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
@@ -229,7 +237,7 @@ void spotink_x11_shutdown(void *raw) {
     }
     spotink_x11_region_destroy(ctx);
     spotink_x11_live_output_destroy(ctx);
-    spotink_x11_overlay_destroy(ctx);
+    overlay_destroy(ctx);
     if (ctx->argb_cmap != DefaultColormap(ctx->dpy, ctx->screen)) {
         XFreeColormap(ctx->dpy, ctx->argb_cmap);
     }
@@ -432,16 +440,6 @@ void spotink_x11_overlay_set_visible(void *raw, uint8_t visible) {
         XUnmapWindow(ctx->dpy, ctx->overlay_win);
     }
     XSync(ctx->dpy, False);
-}
-
-void spotink_x11_overlay_destroy(void *raw) {
-    if (!raw) return;
-    SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
-    if (ctx->overlay_win) {
-        XDestroyWindow(ctx->dpy, ctx->overlay_win);
-        ctx->overlay_win = 0;
-        XFlush(ctx->dpy);
-    }
 }
 
 // ============================================================================

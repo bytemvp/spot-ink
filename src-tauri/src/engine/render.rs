@@ -591,7 +591,7 @@ impl OverlayRenderer {
                 let src_row = std::slice::from_raw_parts(src_ptr.add(y * pitch), row_bytes);
                 let dst_row = &mut bgra[y * row_bytes..(y + 1) * row_bytes];
                 dst_row.copy_from_slice(src_row);
-                for px in dst_row.chunks_exact_mut(4) {
+                for px in dst_row.as_chunks_mut::<4>().0 {
                     px[3] = 255;
                 }
             }
@@ -767,17 +767,22 @@ impl OverlayRenderer {
 
                 ctx.SetTransform(&base_mtx);
                 let out_layer = ctx.CreateLayer(None)?;
-                let mut out_params = D2D1_LAYER_PARAMETERS1::default();
-                out_params.contentBounds = D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: w,
-                    bottom: h,
+                let out_params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: w,
+                        bottom: h,
+                    },
+                    geometricMask: ManuallyDrop::new(Some(outside_geo.into())),
+                    opacity: 1.0,
+                    maskTransform: Matrix3x2 {
+                        M11: 1.0,
+                        M22: 1.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
                 };
-                out_params.geometricMask = ManuallyDrop::new(Some(outside_geo.into()));
-                out_params.opacity = 1.0;
-                out_params.maskTransform.M11 = 1.0;
-                out_params.maskTransform.M22 = 1.0;
                 ctx.PushLayer(&out_params, &out_layer);
                 self.draw_all_annotations(ctx, engine, w, h, dpi_scale)?;
                 ctx.PopLayer();
@@ -785,12 +790,17 @@ impl OverlayRenderer {
 
                 // Pass B: Magnified annotations strictly INSIDE the lens
                 let in_layer = ctx.CreateLayer(None)?;
-                let mut in_params = D2D1_LAYER_PARAMETERS1::default();
-                in_params.contentBounds = dst_rect;
-                in_params.geometricMask = ManuallyDrop::new(Some(lens_geo));
-                in_params.opacity = 1.0;
-                in_params.maskTransform.M11 = 1.0;
-                in_params.maskTransform.M22 = 1.0;
+                let in_params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: dst_rect,
+                    geometricMask: ManuallyDrop::new(Some(lens_geo)),
+                    opacity: 1.0,
+                    maskTransform: Matrix3x2 {
+                        M11: 1.0,
+                        M22: 1.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
                 ctx.PushLayer(&in_params, &in_layer);
                 ctx.SetTransform(&mul_matrix(t.to_d2d_matrix(), base_mtx));
                 self.draw_all_annotations(ctx, engine, w, h, dpi_scale)?;
@@ -937,12 +947,17 @@ impl OverlayRenderer {
 
                 ctx.SetTransform(&base_mtx);
                 let layer = ctx.CreateLayer(None)?;
-                let mut params = D2D1_LAYER_PARAMETERS1::default();
-                params.contentBounds = dst_rect;
-                params.geometricMask = ManuallyDrop::new(Some(mask_geo));
-                params.opacity = 1.0;
-                params.maskTransform.M11 = 1.0;
-                params.maskTransform.M22 = 1.0;
+                let params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: dst_rect,
+                    geometricMask: ManuallyDrop::new(Some(mask_geo)),
+                    opacity: 1.0,
+                    maskTransform: Matrix3x2 {
+                        M11: 1.0,
+                        M22: 1.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
                 ctx.PushLayer(&params, &layer);
                 ctx.SetTransform(&mul_matrix(t.to_d2d_matrix(), base_mtx));
                 rt.DrawBitmap(
@@ -1282,16 +1297,21 @@ impl OverlayRenderer {
                 let geometry = self.build_smooth_path(points, w, h)?;
                 if *is_highlighter {
                     let layer = ctx.CreateLayer(None)?;
-                    let mut params = D2D1_LAYER_PARAMETERS1::default();
-                    params.contentBounds = D2D_RECT_F {
-                        left: 0.0,
-                        top: 0.0,
-                        right: w,
-                        bottom: h,
+                    let params = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: D2D_RECT_F {
+                            left: 0.0,
+                            top: 0.0,
+                            right: w,
+                            bottom: h,
+                        },
+                        opacity: HIGHLIGHTER_OPACITY,
+                        maskTransform: Matrix3x2 {
+                            M11: 1.0,
+                            M22: 1.0,
+                            ..Default::default()
+                        },
+                        ..Default::default()
                     };
-                    params.opacity = HIGHLIGHTER_OPACITY;
-                    params.maskTransform.M11 = 1.0;
-                    params.maskTransform.M22 = 1.0;
                     ctx.PushLayer(&params, &layer);
                     ctx.DrawGeometry(&geometry, &brush, stroke, &self.stroke_style);
                     ctx.PopLayer();
@@ -1311,9 +1331,9 @@ impl OverlayRenderer {
                 );
             }
             AnnotationShape::Arrow { start, end } => {
-                let (x1, y1) = start.to_px(w, h);
-                let (x2, y2) = end.to_px(w, h);
-                self.draw_arrow(ctx, x1, y1, x2, y2, &brush, stroke)?;
+                let p1 = start.to_px(w, h);
+                let p2 = end.to_px(w, h);
+                self.draw_arrow(ctx, p1, p2, &brush, stroke)?;
             }
             AnnotationShape::Rect { start, end } => {
                 let (x1, y1) = start.to_px(w, h);
@@ -1380,13 +1400,13 @@ impl OverlayRenderer {
     unsafe fn draw_arrow(
         &self,
         ctx: &ID2D1DeviceContext,
-        x1: f32,
-        y1: f32,
-        x2: f32,
-        y2: f32,
+        start: (f32, f32),
+        end: (f32, f32),
         brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
         stroke: f32,
     ) -> Result<()> {
+        let (x1, y1) = start;
+        let (x2, y2) = end;
         let dx = x2 - x1;
         let dy = y2 - y1;
         let len = (dx * dx + dy * dy).sqrt();

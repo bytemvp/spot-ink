@@ -36,11 +36,6 @@ impl AnnotationLayerCache {
         self.has_content
     }
 
-    #[allow(dead_code)]
-    pub fn dimensions(&self) -> (u32, u32) {
-        (self.last_width.max(1), self.last_height.max(1))
-    }
-
     pub fn pixels_rgba_premul(&self) -> Option<&[u8]> {
         self.pixmap.as_ref().map(|p| p.data())
     }

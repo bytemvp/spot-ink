@@ -24,13 +24,12 @@ pub struct CompositorSceneInput<'a> {
     pub monitor: &'a MonitorInfo,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub struct CompositorSurface {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pub width: u32,
     pub height: u32,
-    pub transparent: bool,
 }
 
 struct GpuTextureSlot {
@@ -195,7 +194,7 @@ impl GpuCompositor {
         })
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub unsafe fn create_surface(
         &self,
         target: wgpu::SurfaceTargetUnsafe,
@@ -272,11 +271,10 @@ impl GpuCompositor {
             config,
             width: w,
             height: h,
-            transparent,
         })
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn resize_surface(&self, surface: &mut CompositorSurface, width: u32, height: u32) {
         let w = width.max(1);
         let h = height.max(1);
@@ -290,7 +288,7 @@ impl GpuCompositor {
         surface.surface.configure(&self.device, &surface.config);
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn upload_live_frame(&mut self, frame: &GpuFrame) {
         let wgpu_fmt = frame_to_wgpu_format(frame.format);
         upload_slot(
@@ -305,7 +303,7 @@ impl GpuCompositor {
         );
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn set_frozen_frame(&mut self, frame: Option<&GpuFrame>) {
         match frame {
             Some(f) => {
@@ -325,7 +323,7 @@ impl GpuCompositor {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn set_snapshot_frame(&mut self, frame: Option<&GpuFrame>) {
         match frame {
             Some(f) => {
@@ -345,7 +343,7 @@ impl GpuCompositor {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn upload_window_frame(&mut self, frame: &GpuFrame) {
         let wgpu_fmt = frame_to_wgpu_format(frame.format);
         upload_slot(
@@ -360,7 +358,7 @@ impl GpuCompositor {
         );
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn clear_window_frame(&mut self) {
         self.window_bg = None;
     }
@@ -390,11 +388,11 @@ impl GpuCompositor {
         }
     }
 
-    fn select_bg_view<'a>(
-        &'a self,
+    fn select_bg_view(
+        &self,
         use_window_frame: bool,
         freeze_enabled: bool,
-    ) -> Option<&'a wgpu::TextureView> {
+    ) -> Option<&wgpu::TextureView> {
         if use_window_frame {
             self.window_bg.as_ref().map(|s| &s.view)
         } else if freeze_enabled {
@@ -508,7 +506,7 @@ impl GpuCompositor {
         self.queue.submit(std::iter::once(encoder.finish()));
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn render_to_surface(
         &mut self,
         surface: &CompositorSurface,
@@ -623,7 +621,10 @@ impl GpuCompositor {
             let dst_start = y * row_bytes;
             pixels[dst_start..dst_start + row_bytes]
                 .copy_from_slice(&mapped[src_start..src_start + row_bytes]);
-            for px in pixels[dst_start..dst_start + row_bytes].chunks_exact_mut(4) {
+            for px in pixels[dst_start..dst_start + row_bytes]
+                .as_chunks_mut::<4>()
+                .0
+            {
                 px[3] = 255;
             }
         }
@@ -650,7 +651,7 @@ pub fn render_screenshot_cpu_fallback(
     let mon_h = input.monitor.height.max(1);
 
     let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         px[0] = 13;
         px[1] = 13;
         px[2] = 18;
@@ -898,7 +899,7 @@ mod tests {
         let bg = GpuFrame {
             width: 64,
             height: 64,
-            pixels: vec![0, 128, 0, 255].repeat(64 * 64), // BGRA green
+            pixels: [0, 128, 0, 255].repeat(64 * 64), // BGRA green
             format: FramePixelFormat::Bgra8,
         };
         let frame = render_screenshot_cpu_fallback(
@@ -955,7 +956,7 @@ mod tests {
         let bg = GpuFrame {
             width: 64,
             height: 64,
-            pixels: vec![220, 200, 40, 255].repeat(64 * 64),
+            pixels: [220, 200, 40, 255].repeat(64 * 64),
             format: FramePixelFormat::Bgra8,
         };
         compositor.upload_live_frame(&bg);

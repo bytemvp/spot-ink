@@ -81,11 +81,8 @@ extern "C" {
     pub fn spotink_mac_check_accessibility() -> u8;
 
     pub fn spotink_mac_enumerate_monitors(out_list: *mut SpotInkMacMonitor, cap: u32) -> u32;
-    pub fn spotink_mac_cursor_pos_px(
+    pub fn spotink_mac_cursor_norm(
         display_id: u32,
-        mon_dpi_scale: f32,
-        out_x_px: *mut f32,
-        out_y_px: *mut f32,
         out_nx: *mut f32,
         out_ny: *mut f32,
     );

@@ -217,14 +217,16 @@ impl SingleWindowCapturer {
                 return false;
             }
 
-            let mut bmi = BITMAPINFO::default();
-            bmi.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h, // top-down
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
 
@@ -310,7 +312,7 @@ impl SingleWindowCapturer {
                 let dst_off = row * dst_stride;
                 let dst_row = &mut self.cropped_bgra[dst_off..dst_off + dst_stride];
                 dst_row.copy_from_slice(&raw_slice[src_off..src_off + dst_stride]);
-                for px in dst_row.chunks_exact_mut(4) {
+                for px in dst_row.as_chunks_mut::<4>().0 {
                     px[3] = 255;
                 }
             }

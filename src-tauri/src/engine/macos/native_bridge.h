@@ -55,11 +55,8 @@ uint8_t spotink_mac_check_accessibility(void);
 
 // Monitors & cursor
 uint32_t spotink_mac_enumerate_monitors(SpotInkMacMonitor *out_list, uint32_t cap);
-void spotink_mac_cursor_pos_px(
+void spotink_mac_cursor_norm(
     uint32_t display_id,
-    float mon_dpi_scale,
-    float *out_x_px,
-    float *out_y_px,
     float *out_nx,
     float *out_ny
 );

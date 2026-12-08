@@ -668,11 +668,10 @@ impl EngineRuntime {
                 .available_windows
                 .iter()
                 .any(|w| w.hwnd_raw == self.bound_window_hwnd)
+            && get_window_bounds(HWND(self.bound_window_hwnd as *mut _)).is_none()
         {
-            if get_window_bounds(HWND(self.bound_window_hwnd as *mut _)).is_none() {
-                self.bound_window_hwnd = 0;
-                self.bound_window_title.clear();
-            }
+            self.bound_window_hwnd = 0;
+            self.bound_window_title.clear();
         }
     }
 
@@ -1165,8 +1164,7 @@ impl EngineRuntime {
                 }
                 EngineCommand::ResetAllConfig => {
                     let _ = apply_launch_at_startup(false);
-                    let mut cfg = AppConfig::default();
-                    cfg.launch_at_startup = false;
+                    let cfg = AppConfig::default();
 
                     self.color_hex = cfg.color_hex.clone();
                     self.stroke_width = cfg.stroke_width;
@@ -1650,7 +1648,7 @@ impl EngineRuntime {
         let mut window_updated = false;
         if self.live_share_mode == LiveShareMode::Window && !self.effects.freeze_enabled {
             self.window_capture_tick = self.window_capture_tick.wrapping_add(1);
-            if self.window_capture_tick % 2 == 0 {
+            if self.window_capture_tick.is_multiple_of(2) {
                 window_updated = self.capture_bound_window_once();
             }
         }
@@ -1755,7 +1753,7 @@ pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
                 app,
                 shared: shared.clone(),
                 cmd_rx: rx,
-                hinstance: hinstance.into(),
+                hinstance,
                 hwnd: HWND::default(),
                 renderer: None,
                 annotations: AnnotationEngine::new(),

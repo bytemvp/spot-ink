@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
     GetWindowLongPtrW, IsIconic, PostMessageW, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HICON, HWND_BOTTOM, HWND_NOTOPMOST,
+    ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HWND_BOTTOM, HWND_NOTOPMOST,
     LR_DEFAULTCOLOR, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_RESTORE,
     SW_SHOWNOACTIVATE, WM_CLOSE, WM_CREATE, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
@@ -66,7 +66,7 @@ impl LiveOutputWindow {
                 128,
                 LR_DEFAULTCOLOR,
             )
-            .unwrap_or(HICON::default());
+            .unwrap_or_default();
             let icon_small = CreateIconFromResourceEx(
                 include_bytes!("../../icons/32x32.png"),
                 true,
@@ -75,7 +75,7 @@ impl LiveOutputWindow {
                 32,
                 LR_DEFAULTCOLOR,
             )
-            .unwrap_or(HICON::default());
+            .unwrap_or_default();
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(live_output_wnd_proc),

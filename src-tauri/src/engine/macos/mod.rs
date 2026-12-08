@@ -73,7 +73,7 @@ mod runtime {
         HotkeyAction(String),
         DrawingEditHotkey(DrawingHotkey),
         WheelAdjust { delta_steps: i32, adjust_lens_size: bool },
-        NewFrame { is_window: bool },
+        NewFrame,
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -158,7 +158,7 @@ mod runtime {
         } else {
             *hub.latest_display_frame.lock() = Some(frame);
         }
-        let _ = hub.tx.send(MacEvent::NewFrame { is_window: is_win });
+        let _ = hub.tx.send(MacEvent::NewFrame);
     }
 
     extern "C" fn on_hotkey_cb(ctx: *mut c_void, keycode: u16, modifiers: u32) -> u8 {
@@ -684,11 +684,8 @@ mod runtime {
                 let mut nx = 0.5f32;
                 let mut ny = 0.5f32;
                 unsafe {
-                    spotink_mac_cursor_pos_px(
+                    spotink_mac_cursor_norm(
                         mon.handle_raw as u32,
-                        mon.dpi_scale,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
                         &mut nx,
                         &mut ny,
                     );
@@ -1745,11 +1742,8 @@ mod runtime {
                 let mut nx = self.effects.cursor_norm.0;
                 let mut ny = self.effects.cursor_norm.1;
                 unsafe {
-                    spotink_mac_cursor_pos_px(
+                    spotink_mac_cursor_norm(
                         mon.handle_raw as u32,
-                        mon.dpi_scale,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
                         &mut nx,
                         &mut ny,
                     );
@@ -2028,7 +2022,7 @@ mod runtime {
                                         runtime.sync_ui();
                                     }
                                 }
-                                MacEvent::NewFrame { .. } => {}
+                                MacEvent::NewFrame => {}
                             }
                             if runtime.quit_requested {
                                 break;

@@ -25,8 +25,10 @@ impl GpuFrame {
         let mut out = vec![255u8; count];
         let copy_len = self.pixels.len().min(count);
         for (dst, src) in out[..copy_len]
-            .chunks_exact_mut(4)
-            .zip(self.pixels[..copy_len].chunks_exact(4))
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(self.pixels[..copy_len].as_chunks::<4>().0.iter())
         {
             match self.format {
                 FramePixelFormat::Rgba8 => {
@@ -40,30 +42,6 @@ impl GpuFrame {
                     dst[1] = src[1];
                     dst[2] = src[0];
                     dst[3] = 255;
-                }
-            }
-        }
-        out
-    }
-
-    #[allow(dead_code)]
-    pub fn to_premul_rgba(&self) -> Vec<u8> {
-        let count = (self.width as usize) * (self.height as usize) * 4;
-        let mut out = vec![0u8; count];
-        let copy_len = self.pixels.len().min(count);
-        for (dst, src) in out[..copy_len]
-            .chunks_exact_mut(4)
-            .zip(self.pixels[..copy_len].chunks_exact(4))
-        {
-            match self.format {
-                FramePixelFormat::Rgba8 => {
-                    dst.copy_from_slice(src);
-                }
-                FramePixelFormat::Bgra8 => {
-                    dst[0] = src[2];
-                    dst[1] = src[1];
-                    dst[2] = src[0];
-                    dst[3] = src[3];
                 }
             }
         }

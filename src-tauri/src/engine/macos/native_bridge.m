@@ -147,11 +147,8 @@ uint32_t spotink_mac_enumerate_monitors(SpotInkMacMonitor *out_list, uint32_t ca
     return written;
 }
 
-void spotink_mac_cursor_pos_px(
+void spotink_mac_cursor_norm(
     uint32_t display_id,
-    float mon_dpi_scale,
-    float *out_x_px,
-    float *out_y_px,
     float *out_nx,
     float *out_ny
 ) {
@@ -160,17 +157,11 @@ void spotink_mac_cursor_pos_px(
     if (ev) CFRelease(ev);
 
     CGRect bounds = CGDisplayBounds(display_id != 0 ? display_id : CGMainDisplayID());
-    CGFloat scale = mon_dpi_scale > 0.5f ? (CGFloat)mon_dpi_scale : 1.0;
+    CGFloat nx = bounds.size.width > 1.0 ? ((pt.x - bounds.origin.x) / bounds.size.width) : 0.5;
+    CGFloat ny = bounds.size.height > 1.0 ? ((pt.y - bounds.origin.y) / bounds.size.height) : 0.5;
 
-    CGFloat lx = (pt.x - bounds.origin.x) * scale;
-    CGFloat ly = (pt.y - bounds.origin.y) * scale;
-    CGFloat mw = bounds.size.width * scale;
-    CGFloat mh = bounds.size.height * scale;
-
-    if (out_x_px) *out_x_px = (float)lx;
-    if (out_y_px) *out_y_px = (float)ly;
-    if (out_nx) *out_nx = mw > 1.0 ? (float)fmin(fmax(lx / mw, 0.0), 1.0) : 0.5f;
-    if (out_ny) *out_ny = mh > 1.0 ? (float)fmin(fmax(ly / mh, 0.0), 1.0) : 0.5f;
+    if (out_nx) *out_nx = (float)fmin(fmax(nx, 0.0), 1.0);
+    if (out_ny) *out_ny = (float)fmin(fmax(ny, 0.0), 1.0);
 }
 
 void spotink_mac_configure_toolbar_window(void *ns_window_ptr) {
@@ -1106,7 +1097,6 @@ typedef struct {
     CFMachPortRef tap;
     CFRunLoopRef run_loop;
     pthread_t thread;
-    uint8_t running;
 } SpotInkEventTapState;
 
 static CGEventRef event_tap_callback(
@@ -1186,7 +1176,6 @@ void *spotink_mac_event_tap_start(
     st->hk_cb = hk_cb;
     st->wheel_cb = wheel_cb;
     st->ctx = ctx;
-    st->running = 1;
     if (pthread_create(&st->thread, NULL, event_tap_thread_main, st) != 0) {
         free(st);
         return NULL;

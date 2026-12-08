@@ -8,12 +8,6 @@ pub fn check_permissions() -> (bool, bool) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code)]
-pub fn check_permissions() -> (bool, bool) {
-    (true, true)
-}
-
 /// Opens macOS System Settings -> Privacy & Security pane for `"screen_recording"` or `"accessibility"`.
 #[cfg(target_os = "macos")]
 pub fn open_permission_settings(kind: &str) {
@@ -27,7 +21,3 @@ pub fn open_permission_settings(kind: &str) {
     };
     let _ = std::process::Command::new("open").arg(url).spawn();
 }
-
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code)]
-pub fn open_permission_settings(_kind: &str) {}

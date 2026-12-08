@@ -31,6 +31,7 @@ fn apply_toolbar_capture_exclusion(win: &WebviewWindow, exclude: bool) {
     }
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
 fn apply_toolbar_native_setup(win: &WebviewWindow, shared: &Arc<SharedAppState>, exclude: bool) {
     #[cfg(target_os = "windows")]
     {
@@ -43,13 +44,11 @@ fn apply_toolbar_native_setup(win: &WebviewWindow, shared: &Arc<SharedAppState>,
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = shared;
         crate::engine::macos::configure_toolbar_window(win);
         let _ = win.set_content_protected(exclude);
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
-        let _ = shared;
         let _ = win.set_content_protected(exclude);
     }
 }
@@ -71,16 +70,10 @@ fn apply_settings_native_theme(win: &WebviewWindow, is_dark: bool) {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn register_settings_hwnd(win: &WebviewWindow, shared: &Arc<SharedAppState>) {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(hwnd) = win.hwnd() {
-            shared.set_settings_hwnd(hwnd.0 as isize);
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (win, shared);
+    if let Ok(hwnd) = win.hwnd() {
+        shared.set_settings_hwnd(hwnd.0 as isize);
     }
 }
 
@@ -386,6 +379,7 @@ fn open_config_folder() {
 }
 
 #[tauri::command]
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn check_platform_permissions(app: AppHandle, state: State<'_, Arc<SharedAppState>>) {
     #[cfg(target_os = "macos")]
     {
@@ -398,21 +392,14 @@ fn check_platform_permissions(app: AppHandle, state: State<'_, Arc<SharedAppStat
         };
         let _ = app.emit("state-changed", snapshot);
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (app, state);
-    }
 }
 
 #[tauri::command]
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn open_permission_settings(kind: String) {
     #[cfg(target_os = "macos")]
     {
         crate::engine::macos::permissions::open_permission_settings(&kind);
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = kind;
     }
 }
 
@@ -722,6 +709,7 @@ pub fn run() {
             }
 
             if let Some(settings) = app.get_webview_window("settings") {
+                #[cfg(target_os = "windows")]
                 register_settings_hwnd(&settings, &shared_for_setup);
                 let is_dark = shared_for_setup.config.read().theme != "light";
                 apply_settings_native_theme(&settings, is_dark);

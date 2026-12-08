@@ -86,7 +86,7 @@ pub fn capture_wayland_screenshot_frame() -> Option<crate::engine::gpu_composito
         png::ColorType::Rgba => buf[..(w as usize * h as usize * 4)].to_vec(),
         png::ColorType::Rgb => {
             let mut out = Vec::with_capacity(w as usize * h as usize * 4);
-            for px in buf[..(w as usize * h as usize * 3)].chunks_exact(3) {
+            for px in buf[..(w as usize * h as usize * 3)].as_chunks::<3>().0 {
                 out.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
             out

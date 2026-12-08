@@ -414,30 +414,32 @@ impl SharedAppState {
         let mut cfg = AppConfig::load_or_default();
         cfg.launch_at_startup = query_launch_at_startup();
 
-        let mut ui = UiStateSnapshot::default();
-        ui.color_hex = cfg.color_hex.clone();
-        ui.stroke_width = cfg.stroke_width;
-        ui.highlighter_width = cfg.highlighter_width;
-        ui.palette = cfg.palette.clone();
-        ui.hide_toolbar_from_capture = cfg.hide_toolbar_from_capture;
-        ui.auto_clear_on_click_through = cfg.auto_clear_on_click_through;
-        ui.toolbar_collapsed = cfg.toolbar_collapsed;
-        ui.orientation = cfg.orientation.clone();
-        ui.theme = cfg.theme.clone();
-        ui.zoom_capture_mode = cfg.zoom_capture_mode;
-        ui.zoom_factor = cfg.zoom_factor;
-        ui.lens_size = cfg.lens_size;
-        ui.lens_shape = cfg.lens_shape;
-        ui.spotlight_shape = cfg.spotlight_shape;
-        ui.spotlight_radius = cfg.spotlight_radius;
-        ui.spotlight_opacity = cfg.spotlight_opacity;
-        ui.spotlight_feather = cfg.spotlight_feather;
-        ui.region_aspect = cfg.region_aspect;
+        let mut ui = UiStateSnapshot {
+            color_hex: cfg.color_hex.clone(),
+            stroke_width: cfg.stroke_width,
+            highlighter_width: cfg.highlighter_width,
+            palette: cfg.palette.clone(),
+            hide_toolbar_from_capture: cfg.hide_toolbar_from_capture,
+            auto_clear_on_click_through: cfg.auto_clear_on_click_through,
+            toolbar_collapsed: cfg.toolbar_collapsed,
+            orientation: cfg.orientation.clone(),
+            theme: cfg.theme.clone(),
+            zoom_capture_mode: cfg.zoom_capture_mode,
+            zoom_factor: cfg.zoom_factor,
+            lens_size: cfg.lens_size,
+            lens_shape: cfg.lens_shape,
+            spotlight_shape: cfg.spotlight_shape,
+            spotlight_radius: cfg.spotlight_radius,
+            spotlight_opacity: cfg.spotlight_opacity,
+            spotlight_feather: cfg.spotlight_feather,
+            region_aspect: cfg.region_aspect,
+            launch_at_startup: cfg.launch_at_startup,
+            hotkeys: cfg.hotkeys.clone(),
+            ..Default::default()
+        };
         if let Some(rect) = cfg.last_region_rect {
             ui.region_rect = rect;
         }
-        ui.launch_at_startup = cfg.launch_at_startup;
-        ui.hotkeys = cfg.hotkeys.clone();
 
         Self {
             ui: RwLock::new(ui),
