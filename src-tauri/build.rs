@@ -30,6 +30,8 @@ fn main() {
     println!("cargo:rerun-if-changed=Info.plist");
     println!("cargo:rerun-if-changed=src/engine/macos/native_bridge.h");
     println!("cargo:rerun-if-changed=src/engine/macos/native_bridge.m");
+    println!("cargo:rerun-if-changed=src/engine/linux/x11_bridge.h");
+    println!("cargo:rerun-if-changed=src/engine/linux/x11_bridge.c");
 
     #[cfg(target_os = "macos")]
     {
@@ -49,6 +51,19 @@ fn main() {
             "ScreenCaptureKit",
         ] {
             println!("cargo:rustc-link-lib=framework={fw}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        cc::Build::new()
+            .file("src/engine/linux/x11_bridge.c")
+            .flag("-std=c11")
+            .flag("-Wall")
+            .compile("spotink_x11_bridge");
+
+        for lib in ["X11", "Xext", "Xrandr", "Xcomposite", "Xi", "Xrender"] {
+            println!("cargo:rustc-link-lib={lib}");
         }
     }
 

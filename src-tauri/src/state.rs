@@ -77,13 +77,18 @@ pub fn default_platform_permissions() -> (bool, bool, Option<String>) {
     {
         (false, false, None)
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     {
-        (
-            true,
-            true,
-            Some("Linux 原生 GPU 覆盖层引擎将在后续阶段接入，当前已支持工具条、配置持久化与开机自启。".to_string()),
-        )
+        if current_display_server() == "wayland" {
+            let info = crate::engine::linux::wayland::current_wayland_info();
+            (true, true, Some(info.notice))
+        } else {
+            (true, true, None)
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "linux")))]
+    {
+        (true, true, None)
     }
 }
 

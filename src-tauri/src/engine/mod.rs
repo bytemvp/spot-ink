@@ -11,6 +11,8 @@ pub mod gpu_compositor;
 pub mod hotkey;
 #[cfg(target_os = "windows")]
 pub mod live_output;
+#[cfg(any(target_os = "linux", test))]
+pub mod linux;
 #[cfg(any(target_os = "macos", test))]
 pub mod macos;
 #[cfg(target_os = "windows")]
@@ -30,7 +32,9 @@ pub mod windows;
 pub use win_impl::start_overlay_engine;
 #[cfg(target_os = "macos")]
 pub use macos::start_overlay_engine;
-#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub use linux::start_overlay_engine;
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos"), not(target_os = "linux")))]
 pub use cross_platform::start_overlay_engine;
 
 #[cfg(target_os = "windows")]

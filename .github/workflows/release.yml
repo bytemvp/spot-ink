@@ -16,8 +16,8 @@ permissions:
   contents: write
 
 jobs:
-  build-release:
-    name: Build Windows NSIS & Portable Release
+  build-windows:
+    name: Build Windows (NSIS + Portable)
     runs-on: windows-latest
 
     steps:
@@ -55,7 +55,7 @@ jobs:
       - name: Build Windows NSIS Installer
         run: pnpm tauri build --bundles nsis
 
-      - name: Package Portable ZIP and SHA256SUMS
+      - name: Package Portable ZIP
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -91,24 +91,169 @@ jobs:
           if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
           Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath
 
-          $checksumFiles = @()
-          $checksumFiles += Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue
-          $checksumFiles += Get-Item $zipPath
-
-          $lines = foreach ($f in $checksumFiles) {
-            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($f.Name)"
-          }
-          Set-Content -Path "dist-portable/SHA256SUMS.txt" -Value $lines -Encoding UTF8
-
-      - name: Upload Release Artifacts
+      - name: Upload Windows Release Assets
         uses: actions/upload-artifact@v4
         with:
-          name: spotink-windows-x64
+          name: release-windows
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
             dist-portable/*.zip
-            dist-portable/SHA256SUMS.txt
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+            run_tests: true
+          - arch: x64
+            target: x86_64-apple-darwin
+            run_tests: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: macos-${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify frontend build
+        run: pnpm run build
+
+      - name: Run Rust unit tests
+        if: matrix.run_tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Build macOS DMG
+        run: pnpm tauri build --target ${{ matrix.target }} --bundles dmg
+
+      - name: Upload macOS Release Assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+
+  build-linux:
+    name: Build Linux (x86_64 AppImage / DEB / RPM)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri & X11 system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            rpm \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libxcomposite-dev \
+            libxi-dev \
+            libxrender-dev
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify frontend build
+        run: pnpm run build
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Linux AppImage, DEB, and RPM
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: pnpm tauri build --bundles appimage,deb,rpm
+
+      - name: Upload Linux Release Assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
+
+  publish-release:
+    name: Collect & Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-macos, build-linux]
+
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: spotink-all-platforms
+          path: release-assets/*
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -116,7 +261,18 @@ jobs:
         with:
           draft: ${{ inputs.draft || false }}
           generate_release_notes: true
-          files: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            dist-portable/*.zip
-            dist-portable/SHA256SUMS.txt
+          body: |
+            ## SpotInk · 划重点 Cross-Platform Downloads
+
+            - **Windows (x64)**: NSIS Installer (`*-setup.exe`) & Portable ZIP (`*-win64-portable.zip`)
+            - **macOS 12.3+ (Apple Silicon & Intel)**: `*_aarch64.dmg` (M-series) / `*_x64.dmg` (Intel)
+              - **First Launch Note (ad-hoc unsigned build)**: After dragging `SpotInk.app` into `/Applications`, run once if macOS reports damaged/unidentified developer:
+                ```bash
+                xattr -cr /Applications/SpotInk.app
+                ```
+              - Grant **Screen Recording** and **Accessibility** permissions under *System Settings -> Privacy & Security* (guided inside SpotInk Settings).
+            - **Linux (x86_64)**: `.AppImage`, `.deb` (Debian/Ubuntu), `.rpm` (Fedora/openSUSE)
+              - Full 100% feature parity on **X11** (`XShape` / `XShm` / `XComposite`); **Wayland** sessions run with compositor-aware adaptation.
+
+            Verify checksums with `SHA256SUMS.txt`.
+          files: release-assets/*

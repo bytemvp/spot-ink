@@ -47,7 +47,13 @@ jobs:
             libssl-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
-            patchelf
+            patchelf \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libxcomposite-dev \
+            libxi-dev \
+            libxrender-dev
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

@@ -5,6 +5,7 @@ use crate::engine::annotation::AnnotationEngine;
 use crate::engine::effects::EffectState;
 use crate::engine::gpu_compositor::{
     render_screenshot_cpu_fallback, save_and_copy_screenshot, CompositorSceneInput, GpuCompositor,
+    GpuFrame,
 };
 use crate::engine::hotkey::{default_hotkey_map, validate_hotkey_change};
 use crate::state::{
@@ -115,6 +116,7 @@ struct CrossPlatformRuntime {
     last_screenshot_path: Option<String>,
     last_screenshot_at: u64,
     compositor: Option<GpuCompositor>,
+    capture_bg_fn: Option<fn() -> Option<GpuFrame>>,
     quit_requested: bool,
 }
 
@@ -217,6 +219,12 @@ impl CrossPlatformRuntime {
 
     fn take_screenshot(&mut self) {
         let mon = self.current_monitor();
+        let captured_bg = self.capture_bg_fn.and_then(|f| f());
+        if let Some(bg) = captured_bg.as_ref() {
+            if let Some(comp) = self.ensure_compositor() {
+                comp.upload_live_frame(bg);
+            }
+        }
         let source_rect_local = if self.live_share_mode == LiveShareMode::Region {
             let sx = (self.region_rect.x - mon.x) as f32;
             let sy = (self.region_rect.y - mon.y) as f32;
@@ -266,7 +274,7 @@ impl CrossPlatformRuntime {
                     effects: &self.effects,
                     monitor: &mon,
                 };
-                render_screenshot_cpu_fallback(&input, None)
+                render_screenshot_cpu_fallback(&input, captured_bg.as_ref())
             }
         };
 
@@ -507,6 +515,23 @@ impl CrossPlatformRuntime {
 }
 
 pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
+    start_wayland_host_loop_inner(app, shared, None);
+}
+
+#[cfg(target_os = "linux")]
+pub fn start_wayland_host_loop(
+    app: AppHandle,
+    shared: Arc<SharedAppState>,
+    capture_bg_fn: fn() -> Option<GpuFrame>,
+) {
+    start_wayland_host_loop_inner(app, shared, Some(capture_bg_fn));
+}
+
+fn start_wayland_host_loop_inner(
+    app: AppHandle,
+    shared: Arc<SharedAppState>,
+    capture_bg_fn: Option<fn() -> Option<GpuFrame>>,
+) {
     let (tx, rx) = mpsc::channel();
     shared.attach_engine(tx);
 
@@ -569,6 +594,7 @@ pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
                 last_screenshot_path: None,
                 last_screenshot_at: 0,
                 compositor: None,
+                capture_bg_fn,
                 quit_requested: false,
             };
 

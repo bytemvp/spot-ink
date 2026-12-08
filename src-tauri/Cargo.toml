@@ -21,6 +21,12 @@ parking_lot = "0.12"
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.build-dependencies]
+cc = "1"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.58", features = [
     "Foundation_Numerics",

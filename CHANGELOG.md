@@ -5,6 +5,16 @@ All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in 
 
 ## [Unreleased]
 
+### Added / 新增
+- **EN**: Added full **macOS 12.3+** (Apple Silicon `aarch64` & Intel `x86_64` `.dmg`) and **Linux x86_64** (`.AppImage`, `.deb`, `.rpm`) native support and multi-OS release packaging.
+- **中文**：正式新增 **macOS 12.3+**（Apple Silicon `aarch64` 与 Intel `x86_64` 独立 `.dmg`）与 **Linux x86_64**（`.AppImage` / `.deb` / `.rpm`）完整原生引擎支持及三端自动化发版构建。
+- **EN**: Added shared cross-platform 4-layer GPU compositor (`src-tauri/src/engine/gpu_compositor/`, `wgpu` Metal/Vulkan + `tiny-skia` vector layer cache + `png` + `arboard` clipboard) alongside `icon.icns` and macOS `Info.plist` (`LSUIElement` menu-bar-only mode).
+- **中文**：新增跨平台共享 `wgpu` 4 层 GPU 合成器（Metal / Vulkan + `tiny-skia` 矢量缓存层 + 跨平台 PNG 与系统剪贴板写入），补全苹果 `icon.icns` 图标集与纯菜单栏常驻模式配置 `Info.plist`。
+- **EN**: Added macOS native backend (`AppKit` non-activating `NSPanel`, 60fps `ScreenCaptureKit` excluding self PID, `CGEventTap` global hotkeys/`Cmd` binding/wheel hook, hollow `RegionFrame`, `LiveOutput`, and TCC permission status checks + Settings onboarding banner).
+- **中文**：实现 macOS 原生后端（非激活 `NSPanel` 全屏悬浮、排除自身防套娃的 60fps `ScreenCaptureKit` 采集与单窗绑定、`CGEventTap` 全局热键与 `Cmd` 自定义、镂空画框、直播输出窗及「屏幕录制 / 辅助功能」权限引导横幅）。
+- **EN**: Added Linux native backend with 100% X11 parity (`XShape` click-through & hollow region frame, `XShm` display capture, `XComposite` single-window capture, `XGrabKey` conflict detection, `XInput2` wheel hook) and compositor-aware Wayland adaptation (`GNOME`, `KDE`, `Hyprland`, `Sway`).
+- **中文**：实现 Linux 原生后端：X11 会话下 100% 功能对等（`XShape` 穿透与镂空框、`XShm` 采集、`XComposite` 单窗绑定、`XGrabKey` 冲突检测、`XInput2` 全局滚轮），并对 Wayland 会话提供合成器探测、能力边界提示与兼容截屏支持。
+
 ## [v0.2.0] - 2026-12-08
 
 ### Changed / 变更

@@ -10,19 +10,34 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-A lightweight **real-time screen annotation, single-window GPU sub-pixel zoom, spotlight focus, and live-streaming composite tool** for Windows 10/11 presenters, instructors, and technical streamers. Built with Tauri v2, Rust, and Direct2D/DXGI, it integrates seamlessly with **OBS Studio** and **Douyin Live Companion**.
+A lightweight **real-time screen annotation, single-window GPU sub-pixel zoom, spotlight focus, and live-streaming composite tool** for **Windows 10/11**, **macOS 12.3+**, and **Linux (X11 / Wayland)** presenters, instructors, and technical streamers. Built with Tauri v2, Rust, Direct3D11/DXGI (Windows), Metal/ScreenCaptureKit (macOS), and Vulkan/X11 (`wgpu`, Linux), it integrates seamlessly with **OBS Studio** and live streaming workflows.
+
+## Cross-Platform Packages & Support
+
+| Platform | Package Formats | Native Engine Backend | Notes |
+| :--- | :--- | :--- | :--- |
+| **Windows 10/11 (x64)** | NSIS Installer (`.exe`), Portable `.zip` | Direct3D11 + Direct2D + DirectComposition + DXGI + Win32 | 100% native feature parity |
+| **macOS 12.3+ (arm64 / x64)** | Apple Silicon (`_aarch64.dmg`) & Intel (`_x64.dmg`) | Metal (`wgpu`) + ScreenCaptureKit + AppKit `NSPanel` + `CGEventTap` | Pure Menu Bar (`LSUIElement`), overlays fullscreen apps; see Gatekeeper note below |
+| **Linux (x86_64)** | `.AppImage`, `.deb`, `.rpm` | Vulkan/GLES (`wgpu`) + `XShape`/`XShm`/`XComposite`/`XGrabKey` (X11) + Wayland adaptation | Full parity on X11; Wayland (GNOME/KDE/Hyprland) displays compositor capability notes |
+
+### macOS First Launch & Permissions
+- Release `.dmg` builds are currently **ad-hoc signed** (no Apple Developer ID notarization). After dragging `SpotInk.app` into `/Applications`, if macOS reports the app cannot be opened or is damaged, run once in Terminal:
+  ```bash
+  xattr -cr /Applications/SpotInk.app
+  ```
+- Open **SpotInk Settings** (via menu bar icon) to grant **Screen Recording** (for 60fps zoom, freeze frame, window capture, and screenshots) and **Accessibility** (for global hotkeys and `Ctrl + Wheel` in click-through mode).
 
 ## Core Features
 
 - **High-Performance Screen Annotation**:
   - Freehand pen (quadratic Bezier smoothing), non-darkening translucent highlighter, line, arrow, rectangle, and ellipse/circle tools, with `Shift` constraint for squares, circles, and 45° angles.
   - Object-level eraser, 100-step undo/redo, and one-click clear.
-  - **Click-Through vs. Drawing Mode**: Toggle pointer pass-through (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) to interact freely with underlying slides, IDEs, or browsers while keeping annotations visible (optional auto-clear on exit).
-  - **Non-Activating, Anti-Capture Floating Toolbar**: Uses `WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE` so clicking tools never steals focus or leaks into your stream; supports horizontal/vertical layouts, compact collapse pill, and Light/Dark theme switching.
+  - **Click-Through vs. Drawing Mode**: Toggle pointer pass-through (`WS_EX_LAYERED | WS_EX_TRANSPARENT` on Windows, `ignoresMouseEvents` on macOS, `XShape` `ShapeInput` on Linux X11) to interact freely with underlying slides, IDEs, or browsers while keeping annotations visible (optional auto-clear on exit).
+  - **Non-Activating, Anti-Capture Floating Toolbar**: Keeps underlying apps in fullscreen focus and avoids capture leakage on Windows/macOS (`WDA_EXCLUDEFROMCAPTURE` / `NSWindowSharingNone`); supports horizontal/vertical layouts, compact collapse pill, and Light/Dark theme switching.
 - **Single-Window Silky GPU Zoom & Freeze**:
-  - Unified Direct3D11 + Direct2D + DirectComposition sub-pixel floating-point pipeline driven by `DwmFlush()` VSync; annotate directly over zoomed content with automatic coordinate mapping.
-  - **Local Follow Lens** (circle or rounded-rect, `160–900px` adjustable) and **Fullscreen Smooth Zoom** (`1.25x–6.0x`), with right-click unlock to pan freely.
-  - Dual capture backends: **60fps GPU Live (`IDXGIOutputDuplication`)** and **OBS Monitor-Capture Compatible Snapshot Mode**, plus one-click **Screen Freeze**.
+  - Unified GPU sub-pixel floating-point pipeline (Direct3D11/Direct2D on Windows; shared `wgpu` Metal/Vulkan 4-layer compositor + `tiny-skia` vector cache on macOS/Linux); annotate directly over zoomed content with automatic coordinate mapping.
+  - **Local Follow Lens** (circle or rounded-rect, `160–900px` adjustable) and **Fullscreen Smooth Zoom** (`1.25x–6.0x`), with right-click/`Esc` quick exit back to click-through without closing zoom.
+  - 60fps GPU capture (`DXGI Desktop Duplication` / `ScreenCaptureKit` / `XShm`), compatible snapshot mode, plus one-click **Screen Freeze**.
 - **Spotlight Focus**:
   - Supports both cursor-following and custom box-selected fixed regions with circle/rectangle shapes, adjustable dim opacity, and edge feathering.
 - **Live Share Output (OBS / Douyin Window Capture)**:
@@ -30,9 +45,9 @@ A lightweight **real-time screen annotation, single-window GPU sub-pixel zoom, s
   - **Single-Window Binding**: Filters and binds a specific top-level application window (`PrintWindow`) to keep desktop notifications and private windows isolated even when occluded.
   - **Opaque Composite Output Window**: Dedicated `DXGI_SWAP_EFFECT_FLIP_DISCARD` window that prevents minimization freeze (`SC_MINIMIZE` -> `HWND_BOTTOM`) and supports one-click send-to-bottom.
 - **One-Click Annotated Screenshot**:
-  - GPU offscreen compositor merges the desktop/region background, zoom/spotlight effects, and vector annotations to both the Windows clipboard (`CF_DIB`) and PNG files under `%USERPROFILE%\Pictures\SpotInk\`.
+  - GPU offscreen compositor merges the desktop/region background, zoom/spotlight effects, and vector annotations to both the system clipboard and PNG files under `Pictures/SpotInk/`.
 - **Persistence, Themes & Customization**:
-  - Automatically persists appearance settings (including Light/Dark theme synced with the native Win32 titlebar), 6 customizable palette swatches, monitor selection, region frame geometry, and 14 global hotkeys with conflict detection to `%APPDATA%\SpotInk\config.json`, plus Windows startup toggle.
+  - Automatically persists appearance settings (Light/Dark theme synced with native window chrome), 6 customizable palette swatches, monitor selection, region frame geometry, and 14 global hotkeys (with `Cmd` modifier support on macOS and OS conflict detection) plus native autostart toggles (Windows Registry, macOS LaunchAgents, Linux XDG autostart).
 
 ## Default Shortcuts
 
@@ -51,14 +66,15 @@ A lightweight **real-time screen annotation, single-window GPU sub-pixel zoom, s
 | Toggle Live Share Output Window | `Ctrl + Shift + O` | Launches region frame & composite output |
 | Annotated Screenshot | `Ctrl + Shift + S` | Copies to clipboard & saves PNG |
 | Direct Tool Switch (Drawing Mode) | `1` – `7` | 1 Pen, 2 Highlighter, 3 Line, 4 Arrow, 5 Rect, 6 Ellipse, 7 Eraser |
-| Undo / Redo / Wheel Adjust | `Ctrl + Z` / `Ctrl + Y` / `Ctrl + Wheel` | `Alt + Wheel` resizes local lens |
+| Undo / Redo / Wheel Adjust | `Ctrl + Z` / `Ctrl + Y` / `Ctrl + Wheel` | macOS drawing undo/redo supports `Cmd + Z` / `Cmd + Shift + Z`; `Alt/Option + Wheel` resizes local lens |
 
 ## Local Development & Build
 
 ### Prerequisites
-- Windows 10 / 11 (x64) + Edge WebView2 Runtime
-- Node.js 22+ & pnpm 12 (`corepack enable`)
-- Rust `stable-x86_64-pc-windows-msvc` & MSVC Build Tools
+- **All platforms**: Node.js 22+ & pnpm 12 (`corepack enable`), Rust stable toolchain
+- **Windows**: Windows 10 / 11 (x64), Edge WebView2 Runtime, MSVC Build Tools
+- **macOS**: macOS 12.3+ (Xcode Command Line Tools)
+- **Linux**: `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `libx11-dev`, `libxext-dev`, `libxrandr-dev`, `libxcomposite-dev`, `libxi-dev`, `libxrender-dev`, `patchelf`, `rpm`
 
 ### Common Commands
 
@@ -83,7 +99,7 @@ pnpm run package:portable
 
 The repository includes `.github/workflows/ci.yml` and `.github/workflows/release.yml`:
 - Pushes to `main` and pull requests automatically run frontend checks, Rust unit tests, and compilation checks.
-- Pushing a `v*` tag triggers `windows-latest` to build the Windows NSIS installer, portable ZIP package, and `SHA256SUMS.txt` and publish a GitHub Release:
+- Pushing a `v*` tag builds Windows (NSIS + Portable ZIP), macOS (`aarch64.dmg` + `x64.dmg`), and Linux (`.AppImage` + `.deb` + `.rpm`) bundles in parallel with `SHA256SUMS.txt` and publishes a GitHub Release:
 
 ```bash
 git tag v0.1.0
@@ -96,13 +112,13 @@ See [docs/architecture-and-roadmap.md](./docs/architecture-and-roadmap.md) for d
 
 ```text
 spotink/
-├── .github/workflows/       # CI checks & automated Windows Release workflows
+├── .github/workflows/       # 3-OS CI checks & cross-platform Release workflows
 ├── docs/                    # Architecture specs and milestone roadmap
-├── scripts/                 # Portable ZIP packaging & high-DPI icon generation scripts
+├── scripts/                 # Portable ZIP packaging & high-DPI icon generation (ICO/PNG/ICNS)
 ├── src/                     # Tauri v2 control plane (React + TypeScript + Tailwind + Zustand)
-└── src-tauri/src/           # Native Windows GPU & Win32 engine (D3D11 / Direct2D / DXGI / Win32)
-    ├── config/              # JSON settings persistence & Windows startup registry
-    └── engine/              # Overlay, DXGI/window capture, region frame, live output, hotkeys, screenshot
+└── src-tauri/src/           # Rust native engines (DirectX/Win32, shared wgpu compositor, macOS ObjC, Linux X11/Wayland)
+    ├── config/              # Cross-platform JSON settings & autostart (Registry / LaunchAgent / XDG)
+    └── engine/              # Windows engine, gpu_compositor, macos/, linux/
 ```
 
 ## Changelog
