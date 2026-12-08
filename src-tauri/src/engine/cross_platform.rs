@@ -164,7 +164,7 @@ impl CrossPlatformRuntime {
             ui.auto_clear_on_click_through = self.auto_clear_on_click_through;
             ui.can_undo = self.annotations.can_undo();
             ui.can_redo = self.annotations.can_redo();
-            ui.annotation_count = self.annotations.count();
+            ui.annotation_count = self.annotations.len();
             ui.monitors = self.monitors.clone();
             ui.active_monitor_id = self.active_monitor_id;
             ui.zoom_mode = self.effects.zoom_mode;
