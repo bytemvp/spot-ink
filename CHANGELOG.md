@@ -3,6 +3,11 @@
 All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
 所有对 **SpotInk · 划重点** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
 
+## [v0.3.4] - 2026-12-09
+
+### Fixed / 修复
+- **Linux / Unix Clippy Compatibility / Linux 与 Unix 平台 CI 编译修复**: Removed the unused `ZoomMode` import in `src-tauri/src/engine/cross_platform.rs` (which broke Linux `cargo clippy --all-targets -- -D warnings`) and simplified the Unix single-instance listener loop in `src-tauri/src/single_instance.rs`. / 移除 `src-tauri/src/engine/cross_platform.rs` 中未使用的 `ZoomMode` 导入（修复 Linux 平台严格 `clippy -D warnings` 编译失败），并精简 `src-tauri/src/single_instance.rs` 的 Unix 单实例监听循环。
+
 ## [v0.3.3] - 2026-12-09
 
 ### Added / 新增
