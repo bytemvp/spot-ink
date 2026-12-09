@@ -1,4 +1,4 @@
-use crate::config::settings::{query_launch_at_startup, AppConfig};
+use crate::config::settings::{query_launch_at_startup, AppConfig, ConfigSaver};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -171,6 +171,8 @@ pub enum ToolKind {
     Rect,
     Ellipse,
     Eraser,
+    Laser,
+    Number,
 }
 
 impl ToolKind {
@@ -410,6 +412,7 @@ pub enum EngineCommand {
 pub struct SharedAppState {
     pub ui: RwLock<UiStateSnapshot>,
     pub config: RwLock<AppConfig>,
+    config_saver: ConfigSaver,
     cmd_tx: RwLock<Option<Sender<EngineCommand>>>,
     waker: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -458,6 +461,7 @@ impl SharedAppState {
         Self {
             ui: RwLock::new(ui),
             config: RwLock::new(cfg),
+            config_saver: ConfigSaver::new(),
             cmd_tx: RwLock::new(None),
             waker: RwLock::new(None),
             overlay_hwnd: AtomicIsize::new(0),
@@ -469,6 +473,16 @@ impl SharedAppState {
 
     pub fn attach_engine(&self, tx: Sender<EngineCommand>) {
         *self.cmd_tx.write() = Some(tx);
+    }
+
+    pub fn schedule_config_save(&self) {
+        let snapshot = self.config.read().clone();
+        self.config_saver.schedule(snapshot);
+    }
+
+    pub fn flush_config_sync(&self) {
+        let snapshot = self.config.read().clone();
+        self.config_saver.flush_sync(Some(snapshot));
     }
 
     #[allow(dead_code)]

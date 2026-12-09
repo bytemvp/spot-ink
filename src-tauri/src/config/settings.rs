@@ -5,6 +5,8 @@ use crate::state::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 #[cfg(target_os = "windows")]
 use windows::core::{w, HSTRING};
 #[cfg(target_os = "windows")]
@@ -215,6 +217,173 @@ impl AppConfig {
             let _ = std::fs::remove_file(&tmp);
         }
         Ok(())
+    }
+}
+
+struct ConfigSaverState {
+    pending: Option<AppConfig>,
+    deadline: Option<Instant>,
+    target_seq: u64,
+    written_seq: u64,
+    shutdown: bool,
+}
+
+struct ConfigSaverInner {
+    state: Mutex<ConfigSaverState>,
+    cv: Condvar,
+    debounce: Duration,
+}
+
+type ConfigWriter = Arc<dyn Fn(&AppConfig) -> std::io::Result<()> + Send + Sync>;
+
+/// Debounced background configuration writer (~400ms) so UI sliders, wheel adjustments,
+/// and region-frame drags never block the render/UI threads on synchronous disk I/O, while
+/// guaranteeing a synchronous flush on application shutdown.
+pub struct ConfigSaver {
+    inner: Arc<ConfigSaverInner>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ConfigSaver {
+    pub fn new() -> Self {
+        Self::with_writer(
+            Duration::from_millis(400),
+            Arc::new(|cfg: &AppConfig| cfg.save()),
+        )
+    }
+
+    fn with_writer(debounce: Duration, writer: ConfigWriter) -> Self {
+        let inner = Arc::new(ConfigSaverInner {
+            state: Mutex::new(ConfigSaverState {
+                pending: None,
+                deadline: None,
+                target_seq: 0,
+                written_seq: 0,
+                shutdown: false,
+            }),
+            cv: Condvar::new(),
+            debounce,
+        });
+
+        let worker_inner = inner.clone();
+        let worker = std::thread::Builder::new()
+            .name("spotink-config-saver".to_string())
+            .spawn(move || {
+                loop {
+                    let item = {
+                        let mut st = worker_inner
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+
+                        loop {
+                            if st.pending.is_some() {
+                                if st.shutdown {
+                                    let cfg = st.pending.take();
+                                    st.deadline = None;
+                                    break cfg.map(|c| (c, st.target_seq));
+                                }
+                                let now = Instant::now();
+                                let deadline = st.deadline.unwrap_or(now);
+                                if now >= deadline {
+                                    let cfg = st.pending.take();
+                                    st.deadline = None;
+                                    break cfg.map(|c| (c, st.target_seq));
+                                }
+                                let (guard, _) = worker_inner
+                                    .cv
+                                    .wait_timeout(st, deadline.saturating_duration_since(now))
+                                    .unwrap_or_else(|e| e.into_inner());
+                                st = guard;
+                                continue;
+                            }
+
+                            if st.shutdown {
+                                break None;
+                            }
+
+                            st = worker_inner
+                                .cv
+                                .wait(st)
+                                .unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+
+                    let Some((cfg, seq)) = item else {
+                        break;
+                    };
+
+                    let _ = writer(&cfg);
+
+                    let mut st = worker_inner
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    st.written_seq = st.written_seq.max(seq);
+                    worker_inner.cv.notify_all();
+                }
+            })
+            .ok();
+
+        Self { inner, worker }
+    }
+
+    pub fn schedule(&self, cfg: AppConfig) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.shutdown {
+            return;
+        }
+        st.pending = Some(cfg);
+        st.deadline = Some(Instant::now() + self.inner.debounce);
+        st.target_seq = st.target_seq.wrapping_add(1);
+        self.inner.cv.notify_one();
+    }
+
+    pub fn flush_sync(&self, latest: Option<AppConfig>) {
+        let target = {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cfg) = latest {
+                st.pending = Some(cfg);
+                st.target_seq = st.target_seq.wrapping_add(1);
+                st.deadline = Some(Instant::now());
+                self.inner.cv.notify_all();
+            } else if st.pending.is_some() {
+                st.deadline = Some(Instant::now());
+                self.inner.cv.notify_all();
+            }
+            st.target_seq
+        };
+
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let timeout = Duration::from_secs(2);
+        let (guard, _) = self
+            .inner
+            .cv
+            .wait_timeout_while(st, timeout, |s| s.written_seq < target && !s.shutdown)
+            .unwrap_or_else(|e| e.into_inner());
+        st = guard;
+        drop(st);
+    }
+}
+
+impl Default for ConfigSaver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for ConfigSaver {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.inner.state.lock() {
+            st.shutdown = true;
+            if st.pending.is_some() {
+                st.deadline = Some(Instant::now());
+            }
+            self.inner.cv.notify_all();
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -572,5 +741,49 @@ mod tests {
         assert!(desktop.contains("[Desktop Entry]"));
         assert!(desktop.contains("Exec=\"/usr/bin/spotink\""));
         assert!(desktop.contains("X-GNOME-Autostart-enabled=true"));
+    }
+
+    #[test]
+    fn config_saver_coalesces_bursts_and_flushes_latest_state() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let writes = Arc::new(AtomicUsize::new(0));
+        let last_width = Arc::new(Mutex::new(0.0f32));
+        let writes_cb = writes.clone();
+        let last_width_cb = last_width.clone();
+
+        let saver = ConfigSaver::with_writer(
+            Duration::from_millis(60),
+            Arc::new(move |cfg: &AppConfig| {
+                writes_cb.fetch_add(1, Ordering::SeqCst);
+                *last_width_cb.lock().unwrap() = cfg.stroke_width;
+                Ok(())
+            }),
+        );
+
+        for i in 1..=20 {
+            let cfg = AppConfig {
+                stroke_width: i as f32,
+                ..Default::default()
+            };
+            saver.schedule(cfg);
+        }
+
+        // Wait until debounced write lands.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while writes.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert!((*last_width.lock().unwrap() - 20.0).abs() < 1e-4);
+
+        let final_cfg = AppConfig {
+            stroke_width: 28.0,
+            ..Default::default()
+        };
+        saver.flush_sync(Some(final_cfg));
+        assert_eq!(writes.load(Ordering::SeqCst), 2);
+        assert!((*last_width.lock().unwrap() - 28.0).abs() < 1e-4);
     }
 }

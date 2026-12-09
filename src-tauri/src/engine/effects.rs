@@ -376,7 +376,7 @@ pub fn apply_lens_drag(
                 let start_r = (start_px.0 - cx0).hypot(start_px.1 - cy0);
                 let cur_r = (cur_px.0 - cx0).hypot(cur_px.1 - cy0);
                 let delta_diam = (cur_r - start_r) * 2.0 / dpi;
-                let max_logical = (mon_w.min(mon_h) / dpi).min(900.0).max(160.0);
+                let max_logical = (mon_w.min(mon_h) / dpi).clamp(160.0, 900.0);
                 let next_size = (start_size + delta_diam).clamp(160.0, max_logical);
                 let next_r = (next_size * dpi) * 0.5;
                 let cx = cx0.clamp(next_r, (mon_w - next_r).max(next_r));
@@ -448,6 +448,44 @@ pub fn apply_lens_drag(
             ((cx / mon_w, cy / mon_h), next_w, next_h, start_size)
         }
     }
+}
+
+/// Computes proportional `[min, max]` client dimensions preserving the source aspect ratio.
+/// Shared across Windows, macOS, and Linux X11 live-output windows.
+pub fn compute_adapted_live_output_size(
+    src_w: u32,
+    src_h: u32,
+    max_cw: u32,
+    max_ch: u32,
+    min_cw: u32,
+    min_ch: u32,
+) -> (u32, u32) {
+    let sw = src_w.max(1) as f32;
+    let sh = src_h.max(1) as f32;
+    let max_w = max_cw.max(1) as f32;
+    let max_h = max_ch.max(1) as f32;
+    let min_w = (min_cw.max(1) as f32).min(max_w);
+    let min_h = (min_ch.max(1) as f32).min(max_h);
+
+    let down_scale = (max_w / sw).min(max_h / sh).min(1.0);
+    let mut cw = sw * down_scale;
+    let mut ch = sh * down_scale;
+
+    if cw < min_w || ch < min_h {
+        let want_up = (min_w / cw.max(1.0)).max(min_h / ch.max(1.0));
+        let max_up = (max_w / cw.max(1.0)).min(max_h / ch.max(1.0)).max(1.0);
+        let up = want_up.min(max_up);
+        cw *= up;
+        ch *= up;
+    }
+
+    let out_w = (cw.round() as u32)
+        .clamp(min_w as u32, max_w as u32)
+        .max(1);
+    let out_h = (ch.round() as u32)
+        .clamp(min_h as u32, max_h as u32)
+        .max(1);
+    (out_w, out_h)
 }
 
 /// Pure-Rust state and coordinate math for Zoom, Freeze, and Spotlight effects.

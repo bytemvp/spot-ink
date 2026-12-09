@@ -79,6 +79,9 @@ typedef struct {
     Atom atom_wm_delete;
     Atom atom_wm_state;
     Atom atom_wm_state_hidden;
+    Atom atom_wm_state_max_horz;
+    Atom atom_wm_state_max_vert;
+    Atom atom_wm_state_fullscreen;
     Atom atom_net_client_list;
     Atom atom_net_wm_name;
     Atom atom_utf8_string;
@@ -186,6 +189,9 @@ void *spotink_x11_init(void) {
     ctx->atom_wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     ctx->atom_wm_state = XInternAtom(dpy, "_NET_WM_STATE", False);
     ctx->atom_wm_state_hidden = XInternAtom(dpy, "_NET_WM_STATE_HIDDEN", False);
+    ctx->atom_wm_state_max_horz = XInternAtom(dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+    ctx->atom_wm_state_max_vert = XInternAtom(dpy, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+    ctx->atom_wm_state_fullscreen = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
     ctx->atom_net_client_list = XInternAtom(dpy, "_NET_CLIENT_LIST", False);
     ctx->atom_net_wm_name = XInternAtom(dpy, "_NET_WM_NAME", False);
     ctx->atom_utf8_string = XInternAtom(dpy, "UTF8_STRING", False);
@@ -613,8 +619,8 @@ uint64_t spotink_x11_live_output_create(
     swa.border_pixel = 0;
     swa.event_mask = StructureNotifyMask | PropertyChangeMask | ExposureMask;
 
-    uint32_t ww = (uint32_t)(w > 320 ? w : 320);
-    uint32_t hh = (uint32_t)(h > 200 ? h : 200);
+    uint32_t ww = (uint32_t)(w > 240 ? w : 240);
+    uint32_t hh = (uint32_t)(h > 160 ? h : 160);
     Window win = XCreateWindow(
         ctx->dpy,
         ctx->root,
@@ -637,8 +643,8 @@ uint64_t spotink_x11_live_output_create(
     XSizeHints *sh = XAllocSizeHints();
     if (sh) {
         sh->flags = PMinSize;
-        sh->min_width = 320;
-        sh->min_height = 200;
+        sh->min_width = 240;
+        sh->min_height = 160;
         XSetWMNormalHints(ctx->dpy, win, sh);
         XFree(sh);
     }
@@ -716,11 +722,111 @@ void spotink_x11_live_output_reset_position(void *raw, int32_t x, int32_t y, int
     SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
     if (!ctx->live_win) return;
     ctx->live_minimized = 0;
-    ctx->live_w = (uint32_t)(w > 320 ? w : 320);
-    ctx->live_h = (uint32_t)(h > 200 ? h : 200);
+    ctx->live_w = (uint32_t)(w > 240 ? w : 240);
+    ctx->live_h = (uint32_t)(h > 160 ? h : 160);
     XMapRaised(ctx->dpy, ctx->live_win);
     XMoveResizeWindow(ctx->dpy, ctx->live_win, x, y, ctx->live_w, ctx->live_h);
     XFlush(ctx->dpy);
+}
+
+static uint8_t is_live_window_maximized_or_fullscreen(SpotInkX11Ctx *ctx) {
+    if (!ctx->live_win) return 0;
+    Atom actual_type = None;
+    int actual_fmt = 0;
+    unsigned long nitems = 0, bytes_after = 0;
+    unsigned char *prop = NULL;
+    uint8_t blocked = 0;
+    if (XGetWindowProperty(
+            ctx->dpy,
+            ctx->live_win,
+            ctx->atom_wm_state,
+            0,
+            16,
+            False,
+            XA_ATOM,
+            &actual_type,
+            &actual_fmt,
+            &nitems,
+            &bytes_after,
+            &prop) == Success && prop) {
+        Atom *atoms = (Atom *)prop;
+        for (unsigned long i = 0; i < nitems; i++) {
+            if (atoms[i] == ctx->atom_wm_state_max_horz ||
+                atoms[i] == ctx->atom_wm_state_max_vert ||
+                atoms[i] == ctx->atom_wm_state_fullscreen) {
+                blocked = 1;
+                break;
+            }
+        }
+        XFree(prop);
+    }
+    return blocked;
+}
+
+void spotink_x11_live_output_adapt_size(
+    void *raw,
+    uint32_t w,
+    uint32_t h,
+    int32_t work_x,
+    int32_t work_y,
+    int32_t work_w,
+    int32_t work_h
+) {
+    if (!raw) return;
+    SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
+    if (!ctx->live_win || ctx->live_minimized || is_live_window_maximized_or_fullscreen(ctx)) {
+        return;
+    }
+    int32_t max_w = work_w > 240 ? work_w : 240;
+    int32_t max_h = work_h > 160 ? work_h : 160;
+    uint32_t target_w = w < 240u ? 240u : (w > (uint32_t)max_w ? (uint32_t)max_w : w);
+    uint32_t target_h = h < 160u ? 160u : (h > (uint32_t)max_h ? (uint32_t)max_h : h);
+
+    int rx = work_x, ry = work_y;
+    Window child = 0;
+    XWindowAttributes xwa;
+    if (XGetWindowAttributes(ctx->dpy, ctx->live_win, &xwa)) {
+        XTranslateCoordinates(ctx->dpy, ctx->live_win, ctx->root, 0, 0, &rx, &ry, &child);
+    }
+    if (rx + (int32_t)target_w > work_x + max_w) rx = work_x + max_w - (int32_t)target_w;
+    if (ry + (int32_t)target_h > work_y + max_h) ry = work_y + max_h - (int32_t)target_h;
+    if (rx < work_x) rx = work_x;
+    if (ry < work_y) ry = work_y;
+
+    if (target_w != ctx->live_w || target_h != ctx->live_h) {
+        ctx->live_w = target_w;
+        ctx->live_h = target_h;
+        XMoveResizeWindow(ctx->dpy, ctx->live_win, rx, ry, target_w, target_h);
+        XFlush(ctx->dpy);
+    }
+}
+
+void spotink_x11_live_output_ensure_unminimized_at_bottom(void *raw) {
+    if (!raw) return;
+    SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
+    if (!ctx->live_win || !ctx->live_minimized) return;
+
+    XEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = ctx->live_win;
+    ev.xclient.message_type = ctx->atom_wm_state;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = 0; // _NET_WM_STATE_REMOVE
+    ev.xclient.data.l[1] = (long)ctx->atom_wm_state_hidden;
+    ev.xclient.data.l[2] = 0;
+    ev.xclient.data.l[3] = 1;
+    XSendEvent(
+        ctx->dpy,
+        ctx->root,
+        False,
+        SubstructureRedirectMask | SubstructureNotifyMask,
+        &ev
+    );
+    XMapWindow(ctx->dpy, ctx->live_win);
+    XLowerWindow(ctx->dpy, ctx->live_win);
+    XFlush(ctx->dpy);
+    ctx->live_minimized = 0;
 }
 
 void spotink_x11_live_output_destroy(void *raw) {

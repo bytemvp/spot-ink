@@ -5,7 +5,8 @@ use crate::config::settings::{
 };
 use crate::engine::annotation::{AnnotationEngine, NormPoint};
 use crate::engine::effects::{
-    is_visual_point_in_lens, lens_transform, EffectState, NormRect,
+    compute_adapted_live_output_size, is_visual_point_in_lens, lens_transform, EffectState,
+    NormRect,
 };
 use crate::engine::gpu_compositor::{
     render_screenshot_cpu_fallback, save_and_copy_screenshot, CompositorSceneInput,
@@ -28,7 +29,7 @@ use std::os::raw::c_ulong;
 use std::ptr::NonNull;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +232,10 @@ struct X11EngineRuntime {
     region_rect: RegionRect,
     bound_window_hwnd: isize,
     bound_window_title: String,
+    last_bound_window_bounds: Option<RegionRect>,
+    live_last_source_size: Option<(u32, u32)>,
+    live_last_adapt_at: Option<Instant>,
+    live_last_restore_attempt_at: Option<Instant>,
     available_windows: Vec<BindableWindowInfo>,
     last_screenshot_path: Option<String>,
     last_screenshot_at: u64,
@@ -265,7 +270,9 @@ impl X11EngineRuntime {
     }
 
     fn needs_vsync_loop(&self) -> bool {
-        self.effects.needs_follow_loop() || self.live_share_mode != LiveShareMode::Off
+        self.effects.needs_follow_loop()
+            || self.annotations.has_active_laser()
+            || self.live_share_mode != LiveShareMode::Off
     }
 
     fn sync_overlay_click_through(&self) {
@@ -320,7 +327,7 @@ impl X11EngineRuntime {
             unsafe {
                 let _ = spotink_x11_grab_hotkey(self.x11_ctx, b'z' as u32, 2); // Ctrl+Z
                 let _ = spotink_x11_grab_hotkey(self.x11_ctx, b'y' as u32, 2); // Ctrl+Y
-                for k in b'1'..=b'7' {
+                for k in b'1'..=b'9' {
                     let _ = spotink_x11_grab_hotkey(self.x11_ctx, k as u32, 0);
                 }
             }
@@ -367,29 +374,31 @@ impl X11EngineRuntime {
     }
 
     fn persist_config(&self) {
-        let mut cfg = self.shared.config.write();
-        cfg.color_hex = self.color_hex.clone();
-        cfg.stroke_width = self.stroke_width;
-        cfg.highlighter_width = self.highlighter_width;
-        cfg.palette = self.palette.clone();
-        cfg.auto_clear_on_click_through = self.auto_clear_on_click_through;
-        cfg.preferred_monitor_name =
-            self.monitors.get(self.active_monitor_id).map(|m| m.name.clone());
-        cfg.zoom_capture_mode = self.effects.zoom_capture_mode;
-        cfg.zoom_factor = self.effects.target_zoom_factor;
-        cfg.lens_size = self.effects.lens_size;
-        cfg.lens_width = self.effects.lens_width;
-        cfg.lens_height = self.effects.lens_height;
-        cfg.lens_shape = self.effects.lens_shape;
-        cfg.spotlight_shape = self.effects.spotlight_shape;
-        cfg.spotlight_radius = self.effects.spotlight_radius;
-        cfg.spotlight_opacity = self.effects.spotlight_opacity;
-        cfg.spotlight_feather = self.effects.spotlight_feather;
-        cfg.region_aspect = self.region_aspect;
-        cfg.last_region_rect = Some(self.region_rect);
-        cfg.launch_at_startup = self.launch_at_startup;
-        cfg.hotkeys = self.hotkeys.clone();
-        let _ = cfg.save();
+        {
+            let mut cfg = self.shared.config.write();
+            cfg.color_hex = self.color_hex.clone();
+            cfg.stroke_width = self.stroke_width;
+            cfg.highlighter_width = self.highlighter_width;
+            cfg.palette = self.palette.clone();
+            cfg.auto_clear_on_click_through = self.auto_clear_on_click_through;
+            cfg.preferred_monitor_name =
+                self.monitors.get(self.active_monitor_id).map(|m| m.name.clone());
+            cfg.zoom_capture_mode = self.effects.zoom_capture_mode;
+            cfg.zoom_factor = self.effects.target_zoom_factor;
+            cfg.lens_size = self.effects.lens_size;
+            cfg.lens_width = self.effects.lens_width;
+            cfg.lens_height = self.effects.lens_height;
+            cfg.lens_shape = self.effects.lens_shape;
+            cfg.spotlight_shape = self.effects.spotlight_shape;
+            cfg.spotlight_radius = self.effects.spotlight_radius;
+            cfg.spotlight_opacity = self.effects.spotlight_opacity;
+            cfg.spotlight_feather = self.effects.spotlight_feather;
+            cfg.region_aspect = self.region_aspect;
+            cfg.last_region_rect = Some(self.region_rect);
+            cfg.launch_at_startup = self.launch_at_startup;
+            cfg.hotkeys = self.hotkeys.clone();
+        }
+        self.shared.schedule_config_save();
     }
 
     fn sync_ui(&self) {
@@ -544,12 +553,80 @@ impl X11EngineRuntime {
         self.sync_ui();
     }
 
+    fn active_live_source_dimensions(&self) -> (u32, u32) {
+        if self.live_share_mode == LiveShareMode::Window && self.bound_window_hwnd != 0 {
+            let mut wx = 0;
+            let mut wy = 0;
+            let mut ww = 0;
+            let mut wh = 0;
+            let ok = unsafe {
+                spotink_x11_get_window_bounds(
+                    self.x11_ctx,
+                    self.bound_window_hwnd as u64,
+                    &mut wx,
+                    &mut wy,
+                    &mut ww,
+                    &mut wh,
+                ) != 0
+            };
+            if ok && ww > 0 && wh > 0 {
+                return (ww as u32, wh as u32);
+            }
+            if let Some(bounds) = self.last_bound_window_bounds {
+                return (bounds.width.max(1) as u32, bounds.height.max(1) as u32);
+            }
+        }
+        (
+            self.region_rect.width.max(1) as u32,
+            self.region_rect.height.max(1) as u32,
+        )
+    }
+
+    fn adapt_live_output_to_source(&mut self, src_w: u32, src_h: u32, mon: &MonitorInfo) -> bool {
+        if !self.has_live_output {
+            return false;
+        }
+        let sw = src_w.max(1);
+        let sh = src_h.max(1);
+        if self.live_last_source_size == Some((sw, sh)) {
+            return false;
+        }
+        if let Some(last) = self.live_last_adapt_at {
+            if self.live_last_source_size.is_some()
+                && last.elapsed() < Duration::from_millis(120)
+            {
+                return false;
+            }
+        }
+        let max_cw = ((mon.width as f32 * 0.76).round() as u32).max(240);
+        let max_ch = ((mon.height as f32 * 0.76).round() as u32).max(160);
+        let (cw, ch) = compute_adapted_live_output_size(sw, sh, max_cw, max_ch, 240, 160);
+        unsafe {
+            spotink_x11_live_output_adapt_size(
+                self.x11_ctx,
+                cw,
+                ch,
+                mon.x,
+                mon.y,
+                mon.width,
+                mon.height,
+            );
+        }
+        self.live_last_source_size = Some((sw, sh));
+        self.live_last_adapt_at = Some(Instant::now());
+        true
+    }
+
     fn ensure_live_output(&mut self, mon: &MonitorInfo) {
         if self.has_live_output {
             return;
         }
-        let ow = self.region_rect.width.clamp(480, 1280);
-        let oh = self.region_rect.height.clamp(300, 800);
+        let (src_w, src_h) = self.active_live_source_dimensions();
+        let max_cw = ((mon.width as f32 * 0.76).round() as u32).max(240);
+        let max_ch = ((mon.height as f32 * 0.76).round() as u32).max(160);
+        let (cw, ch) = compute_adapted_live_output_size(src_w, src_h, max_cw, max_ch, 240, 160);
+        let ow = cw as i32;
+        let oh = ch as i32;
         let ox = mon.x + ((mon.width - ow) / 2).max(20);
         let oy = mon.y + ((mon.height - oh) / 2).max(20);
         let mut visual_id = 0u64;
@@ -558,6 +635,8 @@ impl X11EngineRuntime {
         };
         if win_id != 0 {
             self.has_live_output = true;
+            self.live_last_source_size = Some((src_w, src_h));
+            self.live_last_adapt_at = Some(Instant::now());
             if let Some(comp) = self.compositor.as_ref() {
                 if let Ok(surf) = unsafe {
                     create_wgpu_surface_for_x11(
@@ -584,10 +663,13 @@ impl X11EngineRuntime {
         let mon = self.current_monitor();
 
         if mode != LiveShareMode::Window {
+            self.last_bound_window_bounds = None;
             if let Some(c) = self.compositor.as_mut() {
                 c.clear_window_frame();
             }
         }
+        self.live_last_source_size = None;
+        self.live_last_adapt_at = None;
 
         match mode {
             LiveShareMode::Off => {
@@ -600,6 +682,7 @@ impl X11EngineRuntime {
                     unsafe { spotink_x11_live_output_destroy(self.x11_ctx) };
                     self.has_live_output = false;
                 }
+                self.live_last_restore_attempt_at = None;
             }
             LiveShareMode::Region => {
                 self.region_rect = apply_aspect_to_region(self.region_rect, self.region_aspect, &mon);
@@ -957,6 +1040,14 @@ impl X11EngineRuntime {
                         self.live_output_dirty = true;
                         self.sync_ui();
                     }
+                } else if self.active_tool == ToolKind::Laser {
+                    let color = parse_hex_color(&self.color_hex);
+                    let width = (self.stroke_width / zoom_div).max(2.0);
+                    self.annotations.begin_laser(pt, color, width);
+                    self.render_pending = true;
+                    if self.live_share_mode != LiveShareMode::Off {
+                        self.live_output_dirty = true;
+                    }
                 } else {
                     let color = parse_hex_color(&self.color_hex);
                     let base_width = if self.active_tool == ToolKind::Highlighter {
@@ -991,6 +1082,13 @@ impl X11EngineRuntime {
                         self.live_output_dirty = true;
                         self.sync_ui();
                     }
+                } else if self.active_tool == ToolKind::Laser {
+                    if self.annotations.update_laser(pt, mon_w, mon_h) {
+                        self.render_pending = true;
+                        if self.live_share_mode != LiveShareMode::Off {
+                            self.live_output_dirty = true;
+                        }
+                    }
                 } else if self.annotations.update_stroke(pt, shift_held, mon_w, mon_h) {
                     self.render_pending = true;
                     self.live_output_dirty = true;
@@ -1019,6 +1117,14 @@ impl X11EngineRuntime {
                     self.sync_ui();
                     return;
                 }
+                if self.active_tool == ToolKind::Laser {
+                    self.annotations.end_laser();
+                    self.render_pending = true;
+                    if self.live_share_mode != LiveShareMode::Off {
+                        self.live_output_dirty = true;
+                    }
+                    return;
+                }
                 if self.annotations.end_stroke(mon_w, mon_h) {
                     self.render_pending = true;
                     self.live_output_dirty = true;
@@ -1037,6 +1143,7 @@ impl X11EngineRuntime {
                 } else if self.is_dragging {
                     self.is_dragging = false;
                     self.annotations.cancel_draft();
+                    self.annotations.end_laser();
                     self.render_pending = true;
                 }
             }
@@ -1106,7 +1213,7 @@ impl X11EngineRuntime {
                                 self.live_output_dirty = true;
                                 self.sync_ui();
                             }
-                        } else if (b'1' as u32..=b'7' as u32).contains(&vk) && ev.modifiers == 0 {
+                        } else if (b'1' as u32..=b'9' as u32).contains(&vk) && ev.modifiers == 0 {
                             let tool = match (vk - b'1' as u32) as u8 {
                                 0 => ToolKind::Pen,
                                 1 => ToolKind::Highlighter,
@@ -1114,7 +1221,9 @@ impl X11EngineRuntime {
                                 3 => ToolKind::Arrow,
                                 4 => ToolKind::Rect,
                                 5 => ToolKind::Ellipse,
-                                _ => ToolKind::Eraser,
+                                6 => ToolKind::Eraser,
+                                7 => ToolKind::Laser,
+                                _ => ToolKind::Number,
                             };
                             self.active_tool = tool;
                             self.set_drawing_mode(true);
@@ -1441,6 +1550,9 @@ impl X11EngineRuntime {
             }
             EngineCommand::BindWindow(wid) => {
                 self.bound_window_hwnd = wid;
+                self.last_bound_window_bounds = None;
+                self.live_last_source_size = None;
+                self.live_last_adapt_at = None;
                 self.bound_window_title = self
                     .available_windows
                     .iter()
@@ -1458,11 +1570,19 @@ impl X11EngineRuntime {
             EngineCommand::ResetLiveOutputPosition => {
                 if self.has_live_output {
                     let mon = self.current_monitor();
-                    let ow = self.region_rect.width.clamp(480, 1280);
-                    let oh = self.region_rect.height.clamp(300, 800);
+                    let (src_w, src_h) = self.active_live_source_dimensions();
+                    let max_cw = ((mon.width as f32 * 0.76).round() as u32).max(240);
+                    let max_ch = ((mon.height as f32 * 0.76).round() as u32).max(160);
+                    let (cw, ch) =
+                        compute_adapted_live_output_size(src_w, src_h, max_cw, max_ch, 240, 160);
+                    let ow = cw as i32;
+                    let oh = ch as i32;
                     let ox = mon.x + ((mon.width - ow) / 2).max(20);
                     let oy = mon.y + ((mon.height - oh) / 2).max(20);
                     unsafe { spotink_x11_live_output_reset_position(self.x11_ctx, ox, oy, ow, oh) };
+                    self.live_last_source_size = Some((src_w, src_h));
+                    self.live_last_adapt_at = Some(Instant::now());
+                    self.live_last_restore_attempt_at = None;
                     self.live_output_dirty = true;
                 }
             }
@@ -1501,7 +1621,6 @@ impl X11EngineRuntime {
             EngineCommand::ResetAllConfig => {
                 let _ = apply_launch_at_startup(false);
                 let cfg = AppConfig::default();
-                let _ = cfg.save();
                 self.color_hex = cfg.color_hex.clone();
                 self.stroke_width = cfg.stroke_width;
                 self.highlighter_width = cfg.highlighter_width;
@@ -1535,6 +1654,7 @@ impl X11EngineRuntime {
                     last_region_rect: Some(self.region_rect),
                     ..AppConfig::default()
                 };
+                self.shared.schedule_config_save();
                 self.render_pending = true;
                 self.live_output_dirty = true;
                 self.sync_ui();
@@ -1547,6 +1667,7 @@ impl X11EngineRuntime {
             }
             EngineCommand::Shutdown => {
                 self.persist_config();
+                self.shared.flush_config_sync();
                 self.quit_requested = true;
             }
         }
@@ -1613,6 +1734,13 @@ impl X11EngineRuntime {
             }
         }
 
+        if self.annotations.tick_laser(dt) {
+            self.render_pending = true;
+            if self.live_share_mode != LiveShareMode::Off {
+                self.live_output_dirty = true;
+            }
+        }
+
         if self.render_pending {
             if let (Some(c), Some(s)) = (self.compositor.as_mut(), self.overlay_surface.as_ref()) {
                 let input = CompositorSceneInput {
@@ -1637,13 +1765,31 @@ impl X11EngineRuntime {
             unsafe {
                 spotink_x11_live_output_get_state(self.x11_ctx, &mut ow, &mut oh, &mut minimized);
             }
+            if minimized != 0 {
+                let can_try = self
+                    .live_last_restore_attempt_at
+                    .map(|t| t.elapsed() >= Duration::from_millis(500))
+                    .unwrap_or(true);
+                if can_try {
+                    self.live_last_restore_attempt_at = Some(Instant::now());
+                    unsafe {
+                        spotink_x11_live_output_ensure_unminimized_at_bottom(self.x11_ctx);
+                        spotink_x11_live_output_get_state(
+                            self.x11_ctx,
+                            &mut ow,
+                            &mut oh,
+                            &mut minimized,
+                        );
+                    }
+                }
+            }
             if minimized == 0 {
                 let (source_rect_local, use_window_frame) = match self.live_share_mode {
                     LiveShareMode::Window if self.bound_window_hwnd != 0 => {
                         let mut wx = 0;
                         let mut wy = 0;
-                        let mut ww = 1280;
-                        let mut wh = 720;
+                        let mut ww = 0;
+                        let mut wh = 0;
                         let ok = unsafe {
                             spotink_x11_get_window_bounds(
                                 self.x11_ctx,
@@ -1655,8 +1801,24 @@ impl X11EngineRuntime {
                             ) != 0
                         };
                         if ok && ww > 0 && wh > 0 {
+                            self.last_bound_window_bounds = Some(RegionRect {
+                                x: wx,
+                                y: wy,
+                                width: ww,
+                                height: wh,
+                            });
                             (
                                 Some(((wx - mon.x) as f32, (wy - mon.y) as f32, ww as f32, wh as f32)),
+                                true,
+                            )
+                        } else if let Some(bounds) = self.last_bound_window_bounds {
+                            (
+                                Some((
+                                    (bounds.x - mon.x) as f32,
+                                    (bounds.y - mon.y) as f32,
+                                    bounds.width as f32,
+                                    bounds.height as f32,
+                                )),
                                 true,
                             )
                         } else {
@@ -1674,6 +1836,23 @@ impl X11EngineRuntime {
                     ),
                     _ => (None, false),
                 };
+
+                if let Some((_, _, sw, sh)) = source_rect_local {
+                    if self.adapt_live_output_to_source(
+                        sw.round().max(1.0) as u32,
+                        sh.round().max(1.0) as u32,
+                        &mon,
+                    ) {
+                        unsafe {
+                            spotink_x11_live_output_get_state(
+                                self.x11_ctx,
+                                &mut ow,
+                                &mut oh,
+                                &mut minimized,
+                            );
+                        }
+                    }
+                }
 
                 if let (Some(c), Some(s)) =
                     (self.compositor.as_mut(), self.live_output_surface.as_mut())
@@ -1827,6 +2006,10 @@ pub fn start_x11_engine(app: AppHandle, shared: Arc<SharedAppState>) -> bool {
                 region_rect: initial_region,
                 bound_window_hwnd: 0,
                 bound_window_title: String::new(),
+                last_bound_window_bounds: None,
+                live_last_source_size: None,
+                live_last_adapt_at: None,
+                live_last_restore_attempt_at: None,
                 available_windows: enumerate_windows_x11(x11_ctx),
                 last_screenshot_path: None,
                 last_screenshot_at: 0,

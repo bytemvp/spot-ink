@@ -666,6 +666,21 @@ void spotink_mac_region_destroy(void *handle) {
 }
 @end
 
+@interface SpotInkLiveOutputWindow : NSWindow
+@end
+
+@implementation SpotInkLiveOutputWindow
+- (void)performMiniaturize:(id)sender {
+    (void)sender;
+    [self orderBack:nil];
+}
+
+- (void)miniaturize:(id)sender {
+    (void)sender;
+    [self orderBack:nil];
+}
+@end
+
 @interface SpotInkLiveOutputDelegate : NSObject <NSWindowDelegate>
 @property (nonatomic, assign) SpotInkLiveOutputClosedCb closedCb;
 @property (nonatomic, assign) void *cbCtx;
@@ -707,7 +722,7 @@ void *spotink_mac_live_output_create(
             NSWindowStyleMaskClosable |
             NSWindowStyleMaskMiniaturizable |
             NSWindowStyleMaskResizable;
-        NSWindow *win = [[NSWindow alloc]
+        NSWindow *win = [[SpotInkLiveOutputWindow alloc]
             initWithContentRect:rect
                       styleMask:style
                         backing:NSBackingStoreBuffered
@@ -716,7 +731,7 @@ void *spotink_mac_live_output_create(
         win.releasedWhenClosed = NO;
         win.sharingType = NSWindowSharingReadOnly;
         win.backgroundColor = [NSColor colorWithSRGBRed:0.05 green:0.05 blue:0.07 alpha:1.0];
-        win.minSize = NSMakeSize(320, 200);
+        win.minSize = NSMakeSize(240, 160);
 
         SpotInkLiveOutputDelegate *del = [SpotInkLiveOutputDelegate new];
         del.closedCb = cb;
@@ -757,6 +772,11 @@ void spotink_mac_live_output_get_size_px(
     SpotInkLiveOutputHolder *holder = (__bridge SpotInkLiveOutputHolder *)handle;
     run_on_main_sync(^{
         BOOL mini = holder.window.isMiniaturized;
+        if (mini) {
+            [holder.window deminiaturize:nil];
+            [holder.window orderBack:nil];
+            mini = holder.window.isMiniaturized;
+        }
         NSRect content = holder.view.bounds;
         CGFloat scale = holder.window.backingScaleFactor > 0.5 ? holder.window.backingScaleFactor : 1.0;
         if (out_minimized) *out_minimized = mini ? 1 : 0;
@@ -792,6 +812,64 @@ void spotink_mac_live_output_reset_position(
         CAMetalLayer *ml = (CAMetalLayer *)holder.view.layer;
         ml.contentsScale = dpi_scale > 0.5f ? (CGFloat)dpi_scale : 1.0;
         [holder.window orderFrontRegardless];
+    });
+}
+
+void spotink_mac_live_output_adapt_size(
+    void *handle,
+    int32_t content_w_px,
+    int32_t content_h_px,
+    float dpi_scale
+) {
+    if (!handle || content_w_px <= 0 || content_h_px <= 0) return;
+    SpotInkLiveOutputHolder *holder = (__bridge SpotInkLiveOutputHolder *)handle;
+    run_on_main_sync(^{
+        NSWindow *win = holder.window;
+        if (!win) return;
+        if (win.inLiveResize || win.isZoomed || (win.styleMask & NSWindowStyleMaskFullScreen) != 0) {
+            return;
+        }
+        CGFloat scale = dpi_scale > 0.5f ? (CGFloat)dpi_scale : (win.backingScaleFactor > 0.5 ? win.backingScaleFactor : 1.0);
+        CGFloat cw = fmax((CGFloat)content_w_px / scale, 240.0);
+        CGFloat ch = fmax((CGFloat)content_h_px / scale, 160.0);
+
+        NSRect curFrame = win.frame;
+        NSRect targetFrame = [win frameRectForContentRect:NSMakeRect(0.0, 0.0, cw, ch)];
+        CGFloat topEdge = NSMaxY(curFrame);
+        NSRect nextFrame = NSMakeRect(
+            curFrame.origin.x,
+            topEdge - targetFrame.size.height,
+            targetFrame.size.width,
+            targetFrame.size.height
+        );
+
+        NSScreen *scr = win.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+        if (scr) {
+            NSRect vis = scr.visibleFrame;
+            if (nextFrame.size.width > vis.size.width) nextFrame.size.width = vis.size.width;
+            if (nextFrame.size.height > vis.size.height) nextFrame.size.height = vis.size.height;
+            if (nextFrame.origin.x + nextFrame.size.width > NSMaxX(vis)) {
+                nextFrame.origin.x = NSMaxX(vis) - nextFrame.size.width;
+            }
+            if (nextFrame.origin.x < vis.origin.x) {
+                nextFrame.origin.x = vis.origin.x;
+            }
+            if (nextFrame.origin.y < vis.origin.y) {
+                nextFrame.origin.y = vis.origin.y;
+            }
+            if (nextFrame.origin.y + nextFrame.size.height > NSMaxY(vis)) {
+                nextFrame.origin.y = NSMaxY(vis) - nextFrame.size.height;
+            }
+        }
+
+        if (fabs(nextFrame.origin.x - curFrame.origin.x) >= 1.0 ||
+            fabs(nextFrame.origin.y - curFrame.origin.y) >= 1.0 ||
+            fabs(nextFrame.size.width - curFrame.size.width) >= 1.0 ||
+            fabs(nextFrame.size.height - curFrame.size.height) >= 1.0) {
+            [win setFrame:nextFrame display:YES animate:NO];
+        }
+        CAMetalLayer *ml = (CAMetalLayer *)holder.view.layer;
+        ml.contentsScale = scale;
     });
 }
 

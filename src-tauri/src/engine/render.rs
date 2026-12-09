@@ -1,11 +1,16 @@
-use crate::engine::annotation::{AnnotationEngine, AnnotationItem, AnnotationShape};
+use crate::engine::annotation::{
+    number_badge_radius_px, AnnotationEngine, AnnotationItem, AnnotationShape, LaserStroke,
+    NormPoint, LASER_TRAIL_LIFETIME_SECS,
+};
 use crate::engine::capture::CapturedFrame;
 use crate::engine::dxgi_capture::{
     find_adapter_and_output_for_monitor, DxgiAcquireResult, DxgiDesktopCapturer,
-    WgcMonitorCapturer,
+    WgcMonitorCapturer, WgcWindowCapturer,
 };
 use crate::engine::effects::{lens_transform, EffectState, NormRect};
 use crate::state::{ColorRgba, LensShape, MonitorInfo, SpotlightShape, ZoomMode};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use windows::core::{w, Interface, Result, HSTRING};
 use windows::Foundation::Numerics::Matrix3x2;
@@ -17,8 +22,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory,
-    ID2D1Factory1, ID2D1Geometry, ID2D1RenderTarget, ID2D1StrokeStyle,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    ID2D1Factory1, ID2D1Geometry, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
     D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_COMBINE_MODE_EXCLUDE,
     D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -29,9 +34,9 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
@@ -139,6 +144,81 @@ impl DesktopCapturer {
     }
 }
 
+struct CachedFreehand {
+    geometry: ID2D1PathGeometry,
+    bbox: (f32, f32, f32, f32),
+}
+
+struct FreehandGeometryCache {
+    canvas_w_bits: u32,
+    canvas_h_bits: u32,
+    last_revision: u64,
+    entries: HashMap<u64, CachedFreehand>,
+}
+
+impl FreehandGeometryCache {
+    fn new() -> Self {
+        Self {
+            canvas_w_bits: 0,
+            canvas_h_bits: 0,
+            last_revision: u64::MAX,
+            entries: HashMap::new(),
+        }
+    }
+
+    fn sync(&mut self, items: &[AnnotationItem], revision: u64, w: f32, h: f32) {
+        let wb = w.to_bits();
+        let hb = h.to_bits();
+        if self.canvas_w_bits != wb || self.canvas_h_bits != hb {
+            self.canvas_w_bits = wb;
+            self.canvas_h_bits = hb;
+            self.last_revision = revision;
+            self.entries.clear();
+            return;
+        }
+        if self.last_revision == revision {
+            return;
+        }
+        self.last_revision = revision;
+        if items.is_empty() {
+            self.entries.clear();
+            return;
+        }
+        if !self.entries.is_empty() {
+            if items.len() <= 32 {
+                self.entries
+                    .retain(|id, _| items.iter().any(|it| it.id == *id));
+            } else {
+                let alive: HashSet<u64> = items.iter().map(|it| it.id).collect();
+                self.entries.retain(|id, _| alive.contains(id));
+            }
+        }
+    }
+
+    unsafe fn get_or_build(
+        &mut self,
+        id: u64,
+        points: &[NormPoint],
+        w: f32,
+        h: f32,
+        factory: &ID2D1Factory1,
+    ) -> Result<(ID2D1PathGeometry, (f32, f32, f32, f32))> {
+        if let Some(hit) = self.entries.get(&id) {
+            return Ok((hit.geometry.clone(), hit.bbox));
+        }
+        let geometry = build_smooth_path_with_factory(factory, points, w, h)?;
+        let bbox = compute_points_bbox(points, w, h);
+        self.entries.insert(
+            id,
+            CachedFreehand {
+                geometry: geometry.clone(),
+                bbox,
+            },
+        );
+        Ok((geometry, bbox))
+    }
+}
+
 /// Unified single-device hardware-accelerated renderer using D3D11 + Direct2D + DirectComposition.
 /// Serves OverlayWindow, LiveOutputWindow, and offscreen Screenshot readback from one shared pipeline:
 ///   0 & 1. Frozen backdrop / Live DXGI / Snapshot / Single-Window + GPU Zoom (f32 sub-pixel)
@@ -157,10 +237,14 @@ pub struct OverlayRenderer {
     _dcomp_visual: IDCompositionVisual,
     stroke_style: ID2D1StrokeStyle,
     badge_text_format: IDWriteTextFormat,
+    badge_number_format: IDWriteTextFormat,
+    solid_brush: ID2D1SolidColorBrush,
+    freehand_cache: RefCell<FreehandGeometryCache>,
     target_bitmap: Option<ID2D1Bitmap1>,
     frozen_bitmap: Option<ID2D1Bitmap1>,
     snapshot_bitmap: Option<(u32, u32, ID2D1Bitmap1)>,
     window_bitmap: Option<(u32, u32, ID2D1Bitmap1)>,
+    wgc_window_capturer: Option<WgcWindowCapturer>,
     desktop_capturer: Option<DesktopCapturer>,
     width: u32,
     height: u32,
@@ -284,6 +368,19 @@ impl OverlayRenderer {
             )?;
             let _ = badge_text_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             let _ = badge_text_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let badge_number_format = dwrite_factory.CreateTextFormat(
+                w!("Segoe UI"),
+                None,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                16.0,
+                w!(""),
+            )?;
+            let _ = badge_number_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = badge_number_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let solid_brush =
+                d2d_context.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
 
             let mut renderer = Self {
                 d3d_device,
@@ -297,10 +394,14 @@ impl OverlayRenderer {
                 _dcomp_visual: dcomp_visual,
                 stroke_style,
                 badge_text_format,
+                badge_number_format,
+                solid_brush,
+                freehand_cache: RefCell::new(FreehandGeometryCache::new()),
                 target_bitmap: None,
                 frozen_bitmap: None,
                 snapshot_bitmap: None,
                 window_bitmap: None,
+                wgc_window_capturer: None,
                 desktop_capturer: None,
                 width,
                 height,
@@ -420,6 +521,54 @@ impl OverlayRenderer {
 
     pub fn release_window_bitmap(&mut self) {
         self.window_bitmap = None;
+    }
+
+    pub fn ensure_window_capturer(&mut self, hwnd_raw: isize) -> bool {
+        if hwnd_raw == 0 {
+            self.wgc_window_capturer = None;
+            return false;
+        }
+        if self
+            .wgc_window_capturer
+            .as_ref()
+            .is_some_and(|c| c.hwnd_raw() == hwnd_raw)
+        {
+            return true;
+        }
+        self.wgc_window_capturer = None;
+        match WgcWindowCapturer::new(&self.d3d_device, &self.d2d_context, hwnd_raw) {
+            Ok(cap) => {
+                self.wgc_window_capturer = Some(cap);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub fn has_wgc_window_capturer(&self, hwnd_raw: isize) -> bool {
+        hwnd_raw != 0
+            && self
+                .wgc_window_capturer
+                .as_ref()
+                .is_some_and(|c| c.hwnd_raw() == hwnd_raw)
+    }
+
+    pub fn poll_window_frame(&mut self, timeout_ms: u32) -> DxgiPollResult {
+        let Some(cap) = self.wgc_window_capturer.as_mut() else {
+            return DxgiPollResult::Unavailable;
+        };
+        match cap.acquire_frame(&self.d3d_device, &self.d3d_context, &self.d2d_context, timeout_ms) {
+            DxgiAcquireResult::Updated => DxgiPollResult::Updated,
+            DxgiAcquireResult::NoChange => DxgiPollResult::NoChange,
+            DxgiAcquireResult::AccessLost | DxgiAcquireResult::Error => {
+                self.wgc_window_capturer = None;
+                DxgiPollResult::Unavailable
+            }
+        }
+    }
+
+    pub fn release_window_capturer(&mut self) {
+        self.wgc_window_capturer = None;
     }
 
     pub fn has_snapshot_frame(&self) -> bool {
@@ -591,6 +740,12 @@ impl OverlayRenderer {
         }
     }
 
+    #[inline]
+    unsafe fn set_solid_brush(&self, color: D2D1_COLOR_F) -> &ID2D1SolidColorBrush {
+        self.solid_brush.SetColor(&color);
+        &self.solid_brush
+    }
+
     unsafe fn draw_crosshair_cursor(
         &self,
         ctx: &ID2D1DeviceContext,
@@ -600,25 +755,6 @@ impl OverlayRenderer {
     ) -> Result<()> {
         let dpi = dpi_scale.max(0.5);
         ctx.SetTransform(&identity_matrix());
-
-        let dark_brush = ctx.CreateSolidColorBrush(
-            &D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.80,
-            },
-            None,
-        )?;
-        let white_brush = ctx.CreateSolidColorBrush(
-            &D2D1_COLOR_F {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: 0.96,
-            },
-            None,
-        )?;
 
         let arm = 9.0 * dpi;
         let gap = 2.5 * dpi;
@@ -631,30 +767,42 @@ impl OverlayRenderer {
             (D2D_POINT_2F { x: cx, y: cy - arm }, D2D_POINT_2F { x: cx, y: cy - gap }),
             (D2D_POINT_2F { x: cx, y: cy + gap }, D2D_POINT_2F { x: cx, y: cy + arm }),
         ];
-
-        for (p1, p2) in &segments {
-            ctx.DrawLine(*p1, *p2, &dark_brush, outer_w, &self.stroke_style);
-        }
-        for (p1, p2) in &segments {
-            ctx.DrawLine(*p1, *p2, &white_brush, inner_w, &self.stroke_style);
-        }
-
         let center = D2D_POINT_2F { x: cx, y: cy };
+
+        let dark_brush = self.set_solid_brush(D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.80,
+        });
+        for (p1, p2) in &segments {
+            ctx.DrawLine(*p1, *p2, dark_brush, outer_w, &self.stroke_style);
+        }
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
                 point: center,
                 radiusX: 1.7 * dpi,
                 radiusY: 1.7 * dpi,
             },
-            &dark_brush,
+            dark_brush,
         );
+
+        let white_brush = self.set_solid_brush(D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.96,
+        });
+        for (p1, p2) in &segments {
+            ctx.DrawLine(*p1, *p2, white_brush, inner_w, &self.stroke_style);
+        }
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
                 point: center,
                 radiusX: 1.0 * dpi,
                 radiusY: 1.0 * dpi,
             },
-            &white_brush,
+            white_brush,
         );
         Ok(())
     }
@@ -882,11 +1030,17 @@ impl OverlayRenderer {
         h: f32,
         dpi_scale: f32,
     ) -> Result<()> {
+        self.freehand_cache
+            .borrow_mut()
+            .sync(engine.items(), engine.revision(), w, h);
         for item in engine.items() {
-            self.draw_item(ctx, item, w, h, dpi_scale)?;
+            self.draw_item(ctx, item, w, h, dpi_scale, true)?;
         }
         if let Some(draft) = engine.draft() {
-            self.draw_item(ctx, draft, w, h, dpi_scale)?;
+            self.draw_item(ctx, draft, w, h, dpi_scale, false)?;
+        }
+        if !engine.laser_strokes().is_empty() {
+            self.draw_laser_strokes(ctx, engine.laser_strokes(), w, h, dpi_scale);
         }
         Ok(())
     }
@@ -902,7 +1056,7 @@ impl OverlayRenderer {
         w: f32,
         h: f32,
     ) -> Result<()> {
-        if engine.items().is_empty() && engine.draft().is_none() {
+        if engine.items().is_empty() && engine.draft().is_none() && !engine.has_active_laser() {
             return Ok(());
         }
         let dpi_scale = mon.dpi_scale;
@@ -1051,7 +1205,13 @@ impl OverlayRenderer {
                     bottom: h,
                 }
             };
-            (self.window_bitmap.as_ref().map(|(_, _, b)| b), dst)
+            (
+                self.wgc_window_capturer
+                    .as_ref()
+                    .and_then(|c| c.bitmap())
+                    .or_else(|| self.window_bitmap.as_ref().map(|(_, _, b)| b)),
+                dst,
+            )
         } else {
             let bmp = if effects.freeze_enabled {
                 self.frozen_bitmap.as_ref()
@@ -1158,15 +1318,12 @@ impl OverlayRenderer {
         let right = dest.right;
         let bottom = dest.bottom;
 
-        let shadow_brush = ctx.CreateSolidColorBrush(
-            &D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.42 * open_alpha,
-            },
-            None,
-        )?;
+        let shadow_color = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.42 * open_alpha,
+        };
         let (ar, ag, ab, aa) = if drawing_mode {
             (0.23, 0.51, 0.96, 0.94 * open_alpha)
         } else if !effects.zoom_locked {
@@ -1176,15 +1333,12 @@ impl OverlayRenderer {
         } else {
             (0.22, 0.74, 0.97, 0.84 * open_alpha)
         };
-        let accent_brush = ctx.CreateSolidColorBrush(
-            &D2D1_COLOR_F {
-                r: ar,
-                g: ag,
-                b: ab,
-                a: aa,
-            },
-            None,
-        )?;
+        let accent_color = D2D1_COLOR_F {
+            r: ar,
+            g: ag,
+            b: ab,
+            a: aa,
+        };
 
         let outer_w = 4.5 * dpi;
         let inner_w = if effects.lens_hovered || drawing_mode {
@@ -1203,8 +1357,18 @@ impl OverlayRenderer {
                     radiusX: ((right - left) * 0.5 - 1.5 * dpi).max(4.0),
                     radiusY: ((bottom - top) * 0.5 - 1.5 * dpi).max(4.0),
                 };
-                ctx.DrawEllipse(&ellipse, &shadow_brush, outer_w, &self.stroke_style);
-                ctx.DrawEllipse(&ellipse, &accent_brush, inner_w, &self.stroke_style);
+                ctx.DrawEllipse(
+                    &ellipse,
+                    self.set_solid_brush(shadow_color),
+                    outer_w,
+                    &self.stroke_style,
+                );
+                ctx.DrawEllipse(
+                    &ellipse,
+                    self.set_solid_brush(accent_color),
+                    inner_w,
+                    &self.stroke_style,
+                );
             }
             LensShape::RoundedRect => {
                 let inset = 1.5 * dpi;
@@ -1219,8 +1383,18 @@ impl OverlayRenderer {
                     radiusX: r,
                     radiusY: r,
                 };
-                ctx.DrawRoundedRectangle(&rr, &shadow_brush, outer_w, &self.stroke_style);
-                ctx.DrawRoundedRectangle(&rr, &accent_brush, inner_w, &self.stroke_style);
+                ctx.DrawRoundedRectangle(
+                    &rr,
+                    self.set_solid_brush(shadow_color),
+                    outer_w,
+                    &self.stroke_style,
+                );
+                ctx.DrawRoundedRectangle(
+                    &rr,
+                    self.set_solid_brush(accent_color),
+                    inner_w,
+                    &self.stroke_style,
+                );
             }
         }
 
@@ -1230,15 +1404,6 @@ impl OverlayRenderer {
             let grip_h = 4.0 * dpi;
             let cx = (left + right) * 0.5;
             let gy = top + 7.5 * dpi;
-            let grip_bg = ctx.CreateSolidColorBrush(
-                &D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.72 * open_alpha,
-                },
-                None,
-            )?;
             let grip_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: cx - grip_w * 0.5,
@@ -1249,7 +1414,15 @@ impl OverlayRenderer {
                 radiusX: grip_h * 0.5,
                 radiusY: grip_h * 0.5,
             };
-            ctx.FillRoundedRectangle(&grip_rr, &grip_bg);
+            ctx.FillRoundedRectangle(
+                &grip_rr,
+                self.set_solid_brush(D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.72 * open_alpha,
+                }),
+            );
         }
 
         // Temporary corner magnification badge (shown on open, hover, or zoom adjustment)
@@ -1287,41 +1460,37 @@ impl OverlayRenderer {
                 radiusX: 7.0 * dpi,
                 radiusY: 7.0 * dpi,
             };
-            let bg_brush = ctx.CreateSolidColorBrush(
-                &D2D1_COLOR_F {
+            ctx.FillRoundedRectangle(
+                &pill_rr,
+                self.set_solid_brush(D2D1_COLOR_F {
                     r: 0.06,
                     g: 0.09,
                     b: 0.14,
                     a: 0.80 * badge_alpha,
-                },
-                None,
-            )?;
-            let border_brush = ctx.CreateSolidColorBrush(
-                &D2D1_COLOR_F {
+                }),
+            );
+            ctx.DrawRoundedRectangle(
+                &pill_rr,
+                self.set_solid_brush(D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
                     a: 0.18 * badge_alpha,
-                },
+                }),
+                1.0 * dpi,
                 None,
-            )?;
-            let text_brush = ctx.CreateSolidColorBrush(
-                &D2D1_COLOR_F {
-                    r: 0.96,
-                    g: 0.98,
-                    b: 1.0,
-                    a: 0.96 * badge_alpha,
-                },
-                None,
-            )?;
-            ctx.FillRoundedRectangle(&pill_rr, &bg_brush);
-            ctx.DrawRoundedRectangle(&pill_rr, &border_brush, 1.0 * dpi, None);
+            );
             let wide: Vec<u16> = HSTRING::from(&label).as_wide().to_vec();
             ctx.DrawText(
                 &wide,
                 &self.badge_text_format,
                 &pill_rect,
-                &text_brush,
+                self.set_solid_brush(D2D1_COLOR_F {
+                    r: 0.96,
+                    g: 0.98,
+                    b: 1.0,
+                    a: 0.96 * badge_alpha,
+                }),
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                 DWRITE_MEASURING_MODE_NATURAL,
             );
@@ -1388,7 +1557,6 @@ impl OverlayRenderer {
                 a: 0.22,
             }
         };
-        let rim_brush = ctx.CreateSolidColorBrush(&rim_color, None)?;
 
         match effects.spotlight_shape {
             SpotlightShape::Circle => {
@@ -1459,7 +1627,7 @@ impl OverlayRenderer {
                 };
                 ctx.DrawEllipse(
                     &rim_ellipse,
-                    &rim_brush,
+                    self.set_solid_brush(rim_color),
                     if selecting { 2.5 * dpi } else { 1.5 * dpi },
                     &self.stroke_style,
                 );
@@ -1498,16 +1666,16 @@ impl OverlayRenderer {
                 )?;
                 sink.Close()?;
 
-                let dim_brush = ctx.CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
+                ctx.FillGeometry(
+                    &combined,
+                    self.set_solid_brush(D2D1_COLOR_F {
                         r: 0.0,
                         g: 0.0,
                         b: 0.0,
                         a: dim_alpha,
-                    },
+                    }),
                     None,
-                )?;
-                ctx.FillGeometry(&combined, &dim_brush, None);
+                );
 
                 if feather > 2.0 {
                     let steps = 10;
@@ -1516,15 +1684,6 @@ impl OverlayRenderer {
                         let t = (i as f32 + 0.5) / steps as f32;
                         let smooth = t * t * (3.0 - 2.0 * t);
                         let expand = feather * t;
-                        let band_brush = ctx.CreateSolidColorBrush(
-                            &D2D1_COLOR_F {
-                                r: 0.0,
-                                g: 0.0,
-                                b: 0.0,
-                                a: dim_alpha * smooth,
-                            },
-                            None,
-                        )?;
                         let rr = D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
                                 left: cx - rx - expand,
@@ -1535,7 +1694,17 @@ impl OverlayRenderer {
                             radiusX: corner + expand * 0.35,
                             radiusY: corner + expand * 0.35,
                         };
-                        ctx.DrawRoundedRectangle(&rr, &band_brush, step_w, &self.stroke_style);
+                        ctx.DrawRoundedRectangle(
+                            &rr,
+                            self.set_solid_brush(D2D1_COLOR_F {
+                                r: 0.0,
+                                g: 0.0,
+                                b: 0.0,
+                                a: dim_alpha * smooth,
+                            }),
+                            step_w,
+                            &self.stroke_style,
+                        );
                     }
                 }
 
@@ -1551,7 +1720,7 @@ impl OverlayRenderer {
                 };
                 ctx.DrawRoundedRectangle(
                     &inner_rr,
-                    &rim_brush,
+                    self.set_solid_brush(rim_color),
                     if selecting { 2.5 * dpi } else { 1.5 * dpi },
                     &self.stroke_style,
                 );
@@ -1568,10 +1737,10 @@ impl OverlayRenderer {
         w: f32,
         h: f32,
         dpi_scale: f32,
+        cache_freehand: bool,
     ) -> Result<()> {
         let stroke = (item.stroke_width * dpi_scale).max(1.0);
-        let color = to_d2d_color(item.color);
-        let brush = ctx.CreateSolidColorBrush(&color, None)?;
+        let brush = self.set_solid_brush(to_d2d_color(item.color));
 
         match &item.shape {
             AnnotationShape::Freehand {
@@ -1581,19 +1750,28 @@ impl OverlayRenderer {
                 if points.is_empty() {
                     return Ok(());
                 }
-                let geometry = self.build_smooth_path(points, w, h)?;
+                let (geometry, (minx, miny, maxx, maxy)) = if cache_freehand {
+                    self.freehand_cache.borrow_mut().get_or_build(
+                        item.id,
+                        points,
+                        w,
+                        h,
+                        &self.d2d_factory,
+                    )?
+                } else {
+                    let geo = build_smooth_path_with_factory(&self.d2d_factory, points, w, h)?;
+                    let bbox = if *is_highlighter {
+                        compute_points_bbox(points, w, h)
+                    } else {
+                        (0.0, 0.0, 0.0, 0.0)
+                    };
+                    (geo, bbox)
+                };
+
                 if *is_highlighter {
                     // Bound the transparency layer to the stroke bbox; a full-monitor layer costs
                     // ~24MB of GPU memory per highlighter stroke per frame on a 3K display.
                     let pad = stroke * 0.5 + 2.0;
-                    let (mut minx, mut miny, mut maxx, mut maxy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-                    for p in points.iter() {
-                        let (px, py) = p.to_px(w, h);
-                        minx = minx.min(px);
-                        miny = miny.min(py);
-                        maxx = maxx.max(px);
-                        maxy = maxy.max(py);
-                    }
                     let layer = ctx.CreateLayer(None)?;
                     let params = D2D1_LAYER_PARAMETERS1 {
                         contentBounds: D2D_RECT_F {
@@ -1611,10 +1789,10 @@ impl OverlayRenderer {
                         ..Default::default()
                     };
                     ctx.PushLayer(&params, &layer);
-                    ctx.DrawGeometry(&geometry, &brush, stroke, &self.stroke_style);
+                    ctx.DrawGeometry(&geometry, brush, stroke, &self.stroke_style);
                     ctx.PopLayer();
                 } else {
-                    ctx.DrawGeometry(&geometry, &brush, stroke, &self.stroke_style);
+                    ctx.DrawGeometry(&geometry, brush, stroke, &self.stroke_style);
                 }
             }
             AnnotationShape::Line { start, end } => {
@@ -1623,7 +1801,7 @@ impl OverlayRenderer {
                 ctx.DrawLine(
                     D2D_POINT_2F { x: x1, y: y1 },
                     D2D_POINT_2F { x: x2, y: y2 },
-                    &brush,
+                    brush,
                     stroke,
                     &self.stroke_style,
                 );
@@ -1631,7 +1809,7 @@ impl OverlayRenderer {
             AnnotationShape::Arrow { start, end } => {
                 let p1 = start.to_px(w, h);
                 let p2 = end.to_px(w, h);
-                self.draw_arrow(ctx, p1, p2, &brush, stroke)?;
+                self.draw_arrow(ctx, p1, p2, brush, stroke)?;
             }
             AnnotationShape::Rect { start, end } => {
                 let (x1, y1) = start.to_px(w, h);
@@ -1642,7 +1820,7 @@ impl OverlayRenderer {
                     right: x1.max(x2),
                     bottom: y1.max(y2),
                 };
-                ctx.DrawRectangle(&rect, &brush, stroke, &self.stroke_style);
+                ctx.DrawRectangle(&rect, brush, stroke, &self.stroke_style);
             }
             AnnotationShape::Ellipse { start, end } => {
                 let (x1, y1) = start.to_px(w, h);
@@ -1655,44 +1833,207 @@ impl OverlayRenderer {
                     radiusX: ((x2 - x1) * 0.5).abs(),
                     radiusY: ((y2 - y1) * 0.5).abs(),
                 };
-                ctx.DrawEllipse(&ellipse, &brush, stroke, &self.stroke_style);
+                ctx.DrawEllipse(&ellipse, brush, stroke, &self.stroke_style);
+            }
+            AnnotationShape::NumberBadge { center, number } => {
+                let (cx, cy) = center.to_px(w, h);
+                let dpi = dpi_scale.max(0.5);
+                let r = number_badge_radius_px(item.stroke_width, dpi);
+
+                ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: cx,
+                            y: cy + 1.5 * dpi,
+                        },
+                        radiusX: r + 1.0 * dpi,
+                        radiusY: r + 1.0 * dpi,
+                    },
+                    self.set_solid_brush(D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.34,
+                    }),
+                );
+
+                let disc = D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: r,
+                    radiusY: r,
+                };
+                ctx.FillEllipse(&disc, self.set_solid_brush(to_d2d_color(item.color)));
+                ctx.DrawEllipse(
+                    &disc,
+                    self.set_solid_brush(D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.94,
+                    }),
+                    (2.0 * dpi).max(1.2),
+                    &self.stroke_style,
+                );
+
+                let mut prev_mtx = Matrix3x2::default();
+                ctx.GetTransform(&mut prev_mtx);
+                let digit_scale = if *number >= 100 {
+                    0.70
+                } else if *number >= 10 {
+                    0.85
+                } else {
+                    1.0
+                };
+                let scale = (r / 15.0) * digit_scale;
+                let text_mtx = Matrix3x2 {
+                    M11: scale,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: scale,
+                    M31: cx * (1.0 - scale),
+                    M32: cy * (1.0 - scale),
+                };
+                ctx.SetTransform(&mul_matrix(text_mtx, prev_mtx));
+                let luma = 0.299 * item.color.r + 0.587 * item.color.g + 0.114 * item.color.b;
+                let fg = if luma > 0.68 {
+                    D2D1_COLOR_F {
+                        r: 0.06,
+                        g: 0.09,
+                        b: 0.16,
+                        a: 1.0,
+                    }
+                } else {
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 1.0,
+                    }
+                };
+                let label = number.to_string();
+                let wide: Vec<u16> = HSTRING::from(&label).as_wide().to_vec();
+                ctx.DrawText(
+                    &wide,
+                    &self.badge_number_format,
+                    &D2D_RECT_F {
+                        left: cx - 32.0,
+                        top: cy - 18.0,
+                        right: cx + 32.0,
+                        bottom: cy + 18.0,
+                    },
+                    self.set_solid_brush(fg),
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                ctx.SetTransform(&prev_mtx);
             }
         }
         Ok(())
     }
 
-    unsafe fn build_smooth_path(
+    unsafe fn draw_laser_strokes(
         &self,
-        points: &[crate::engine::annotation::NormPoint],
+        ctx: &ID2D1DeviceContext,
+        strokes: &[LaserStroke],
         w: f32,
         h: f32,
-    ) -> Result<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
-        let geometry = self.d2d_factory.CreatePathGeometry()?;
-        let sink = geometry.Open()?;
-        let (x0, y0) = points[0].to_px(w, h);
-        sink.BeginFigure(D2D_POINT_2F { x: x0, y: y0 }, D2D1_FIGURE_BEGIN_HOLLOW);
-
-        if points.len() == 2 {
-            let (x1, y1) = points[1].to_px(w, h);
-            sink.AddLine(D2D_POINT_2F { x: x1, y: y1 });
-        } else if points.len() > 2 {
-            for i in 1..points.len() - 1 {
-                let (cx, cy) = points[i].to_px(w, h);
-                let (nx, ny) = points[i + 1].to_px(w, h);
-                let mid_x = (cx + nx) * 0.5;
-                let mid_y = (cy + ny) * 0.5;
-                sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
-                    point1: D2D_POINT_2F { x: cx, y: cy },
-                    point2: D2D_POINT_2F { x: mid_x, y: mid_y },
-                });
+        dpi_scale: f32,
+    ) {
+        let dpi = dpi_scale.max(0.5);
+        for stroke in strokes {
+            if stroke.points.is_empty() {
+                continue;
             }
-            let (lx, ly) = points[points.len() - 1].to_px(w, h);
-            sink.AddLine(D2D_POINT_2F { x: lx, y: ly });
-        }
+            let base_w = stroke.stroke_width * dpi;
 
-        sink.EndFigure(D2D1_FIGURE_END_OPEN);
-        sink.Close()?;
-        Ok(geometry.into())
+            for pair in stroke.points.windows(2) {
+                let p1 = pair[0];
+                let p2 = pair[1];
+                let life = (1.0 - ((p1.age + p2.age) * 0.5 / LASER_TRAIL_LIFETIME_SECS))
+                    .clamp(0.0, 1.0);
+                if life <= 0.01 {
+                    continue;
+                }
+                let fade = life * life;
+                let width_factor = 0.25 + 0.75 * life;
+                let (x1, y1) = p1.pt.to_px(w, h);
+                let (x2, y2) = p2.pt.to_px(w, h);
+                let d1 = D2D_POINT_2F { x: x1, y: y1 };
+                let d2 = D2D_POINT_2F { x: x2, y: y2 };
+
+                ctx.DrawLine(
+                    d1,
+                    d2,
+                    self.set_solid_brush(D2D1_COLOR_F {
+                        r: stroke.color.r,
+                        g: stroke.color.g,
+                        b: stroke.color.b,
+                        a: 0.26 * fade,
+                    }),
+                    base_w * 2.5 * width_factor,
+                    &self.stroke_style,
+                );
+                ctx.DrawLine(
+                    d1,
+                    d2,
+                    self.set_solid_brush(D2D1_COLOR_F {
+                        r: stroke.color.r,
+                        g: stroke.color.g,
+                        b: stroke.color.b,
+                        a: 0.88 * fade,
+                    }),
+                    base_w * width_factor,
+                    &self.stroke_style,
+                );
+                ctx.DrawLine(
+                    d1,
+                    d2,
+                    self.set_solid_brush(D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.90 * fade,
+                    }),
+                    (base_w * 0.38 * width_factor).max(1.2 * dpi),
+                    &self.stroke_style,
+                );
+            }
+
+            if let Some(head) = stroke.points.last() {
+                let life = (1.0 - head.age / LASER_TRAIL_LIFETIME_SECS).clamp(0.0, 1.0);
+                if life > 0.02 {
+                    let (hx, hy) = head.pt.to_px(w, h);
+                    let pt = D2D_POINT_2F { x: hx, y: hy };
+                    let r = base_w * 0.72 * (0.45 + 0.55 * life);
+                    ctx.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: pt,
+                            radiusX: r * 1.9,
+                            radiusY: r * 1.9,
+                        },
+                        self.set_solid_brush(D2D1_COLOR_F {
+                            r: stroke.color.r,
+                            g: stroke.color.g,
+                            b: stroke.color.b,
+                            a: 0.30 * life,
+                        }),
+                    );
+                    ctx.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: pt,
+                            radiusX: r,
+                            radiusY: r,
+                        },
+                        self.set_solid_brush(D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.95 * life,
+                        }),
+                    );
+                }
+            }
+        }
     }
 
     unsafe fn draw_arrow(
@@ -1700,7 +2041,7 @@ impl OverlayRenderer {
         ctx: &ID2D1DeviceContext,
         start: (f32, f32),
         end: (f32, f32),
-        brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+        brush: &ID2D1SolidColorBrush,
         stroke: f32,
     ) -> Result<()> {
         let (x1, y1) = start;
@@ -1753,6 +2094,52 @@ impl OverlayRenderer {
     }
 }
 
+fn compute_points_bbox(points: &[NormPoint], w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let (mut minx, mut miny, mut maxx, mut maxy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in points {
+        let (px, py) = p.to_px(w, h);
+        minx = minx.min(px);
+        miny = miny.min(py);
+        maxx = maxx.max(px);
+        maxy = maxy.max(py);
+    }
+    (minx, miny, maxx, maxy)
+}
+
+unsafe fn build_smooth_path_with_factory(
+    factory: &ID2D1Factory1,
+    points: &[NormPoint],
+    w: f32,
+    h: f32,
+) -> Result<ID2D1PathGeometry> {
+    let geometry = factory.CreatePathGeometry()?;
+    let sink = geometry.Open()?;
+    let (x0, y0) = points[0].to_px(w, h);
+    sink.BeginFigure(D2D_POINT_2F { x: x0, y: y0 }, D2D1_FIGURE_BEGIN_HOLLOW);
+
+    if points.len() == 2 {
+        let (x1, y1) = points[1].to_px(w, h);
+        sink.AddLine(D2D_POINT_2F { x: x1, y: y1 });
+    } else if points.len() > 2 {
+        for i in 1..points.len() - 1 {
+            let (cx, cy) = points[i].to_px(w, h);
+            let (nx, ny) = points[i + 1].to_px(w, h);
+            let mid_x = (cx + nx) * 0.5;
+            let mid_y = (cy + ny) * 0.5;
+            sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F { x: cx, y: cy },
+                point2: D2D_POINT_2F { x: mid_x, y: mid_y },
+            });
+        }
+        let (lx, ly) = points[points.len() - 1].to_px(w, h);
+        sink.AddLine(D2D_POINT_2F { x: lx, y: ly });
+    }
+
+    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+    sink.Close()?;
+    Ok(geometry.into())
+}
+
 fn to_d2d_color(c: ColorRgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: c.r,
@@ -1773,5 +2160,71 @@ mod tests {
         assert!((vp.dst_w - 405.0).abs() < 1e-3);
         assert!((vp.dst_x - 437.5).abs() < 1e-3);
         assert!((vp.dst_y - 0.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn freehand_geometry_cache_reuses_entries_and_evicts_on_revision_or_resize() {
+        unsafe {
+            let factory: ID2D1Factory1 = D2D1CreateFactory(
+                D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                Some(&D2D1_FACTORY_OPTIONS::default()),
+            )
+            .expect("d2d factory");
+            let mut cache = FreehandGeometryCache::new();
+            let pts1 = vec![
+                NormPoint::new(0.1, 0.1),
+                NormPoint::new(0.2, 0.2),
+                NormPoint::new(0.3, 0.25),
+            ];
+            let pts2 = vec![NormPoint::new(0.4, 0.4), NormPoint::new(0.5, 0.5)];
+            let item1 = AnnotationItem {
+                id: 1,
+                shape: AnnotationShape::Freehand {
+                    points: pts1.clone(),
+                    is_highlighter: false,
+                },
+                color: ColorRgba::default(),
+                stroke_width: 4.0,
+            };
+            let item2 = AnnotationItem {
+                id: 2,
+                shape: AnnotationShape::Freehand {
+                    points: pts2.clone(),
+                    is_highlighter: true,
+                },
+                color: ColorRgba::default(),
+                stroke_width: 12.0,
+            };
+            let items = vec![item1.clone(), item2];
+
+            cache.sync(&items, 1, 1920.0, 1080.0);
+            let (g1_a, bbox1) = cache
+                .get_or_build(1, &pts1, 1920.0, 1080.0, &factory)
+                .expect("build item 1");
+            assert!((bbox1.0 - 192.0).abs() < 1e-2);
+            assert!((bbox1.2 - 576.0).abs() < 1e-2);
+            let _ = cache
+                .get_or_build(2, &pts2, 1920.0, 1080.0, &factory)
+                .expect("build item 2");
+            assert_eq!(cache.entries.len(), 2);
+
+            // Cache hit returns the exact same COM geometry instance without rebuilding.
+            cache.sync(&items, 1, 1920.0, 1080.0);
+            let (g1_b, _) = cache
+                .get_or_build(1, &pts1, 1920.0, 1080.0, &factory)
+                .expect("reuse item 1");
+            assert_eq!(g1_a.as_raw(), g1_b.as_raw());
+
+            // Erasing item 2 increments revision and prunes stale entries while keeping item 1.
+            let remaining = vec![item1];
+            cache.sync(&remaining, 2, 1920.0, 1080.0);
+            assert_eq!(cache.entries.len(), 1);
+            assert!(cache.entries.contains_key(&1));
+            assert!(!cache.entries.contains_key(&2));
+
+            // Canvas resize invalidates cached pixel-space geometries.
+            cache.sync(&remaining, 2, 2560.0, 1440.0);
+            assert!(cache.entries.is_empty());
+        }
     }
 }

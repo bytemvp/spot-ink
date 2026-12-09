@@ -143,6 +143,12 @@ void spotink_mac_live_output_reset_position(
     int32_t h_px,
     float dpi_scale
 );
+void spotink_mac_live_output_adapt_size(
+    void *handle,
+    int32_t content_w_px,
+    int32_t content_h_px,
+    float dpi_scale
+);
 void spotink_mac_live_output_destroy(void *handle);
 
 // Window enumeration & ScreenCaptureKit streaming

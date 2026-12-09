@@ -28,12 +28,12 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    GetClientRect, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
+    GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     IsHungAppWindow, IsIconic, IsWindowVisible, IsZoomed, PostMessageW, RegisterClassExW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA,
-    GWL_EXSTYLE, GW_HWNDNEXT, GW_HWNDPREV, HWND_BOTTOM, HWND_NOTOPMOST, LR_DEFAULTCOLOR,
-    SC_MINIMIZE, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    GWL_EXSTYLE, GW_HWNDNEXT, GW_HWNDPREV, HWND_BOTTOM, HWND_NOTOPMOST, SC_MINIMIZE,
+    SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
     SW_SHOWNOACTIVATE, WM_CLOSE, WM_CREATE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_SIZE,
     WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
@@ -75,24 +75,8 @@ impl LiveOutputWindow {
     ) -> Result<Self> {
         unsafe {
             let class_name = w!("SpotInkLiveOutputClass");
-            let icon_large = CreateIconFromResourceEx(
-                include_bytes!("../../icons/128x128.png"),
-                true,
-                0x00030000,
-                128,
-                128,
-                LR_DEFAULTCOLOR,
-            )
-            .unwrap_or_default();
-            let icon_small = CreateIconFromResourceEx(
-                include_bytes!("../../icons/32x32.png"),
-                true,
-                0x00030000,
-                32,
-                32,
-                LR_DEFAULTCOLOR,
-            )
-            .unwrap_or_default();
+            let icon_large = crate::engine::windows::load_native_app_icon(false).unwrap_or_default();
+            let icon_small = crate::engine::windows::load_native_app_icon(true).unwrap_or_default();
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(live_output_wnd_proc),
@@ -614,32 +598,9 @@ pub(crate) fn compute_adapted_client_size(
     min_cw: u32,
     min_ch: u32,
 ) -> (u32, u32) {
-    let sw = src_w.max(1) as f32;
-    let sh = src_h.max(1) as f32;
-    let max_w = max_cw.max(1) as f32;
-    let max_h = max_ch.max(1) as f32;
-    let min_w = (min_cw.max(1) as f32).min(max_w);
-    let min_h = (min_ch.max(1) as f32).min(max_h);
-
-    let down_scale = (max_w / sw).min(max_h / sh).min(1.0);
-    let mut cw = sw * down_scale;
-    let mut ch = sh * down_scale;
-
-    if cw < min_w || ch < min_h {
-        let want_up = (min_w / cw.max(1.0)).max(min_h / ch.max(1.0));
-        let max_up = (max_w / cw.max(1.0)).min(max_h / ch.max(1.0)).max(1.0);
-        let up = want_up.min(max_up);
-        cw *= up;
-        ch *= up;
-    }
-
-    let out_w = (cw.round() as u32)
-        .clamp(min_w as u32, max_w as u32)
-        .max(1);
-    let out_h = (ch.round() as u32)
-        .clamp(min_h as u32, max_h as u32)
-        .max(1);
-    (out_w, out_h)
+    crate::engine::effects::compute_adapted_live_output_size(
+        src_w, src_h, max_cw, max_ch, min_cw, min_ch,
+    )
 }
 
 fn estimate_non_client_frame() -> (i32, i32) {
@@ -881,12 +842,12 @@ mod tests {
         assert_eq!((wu, hu), (240, 160));
 
         let (we, he) = compute_adapted_client_size(4000, 100, 1000, 600, 240, 160);
-        assert!(we <= 1000 && we >= 240);
-        assert!(he <= 600 && he >= 160);
+        assert!((240..=1000).contains(&we));
+        assert!((160..=600).contains(&he));
 
         let (ws, hs) = compute_adapted_client_size(1920, 1080, 200, 120, 240, 160);
-        assert!(ws <= 200 && ws >= 1);
-        assert!(hs <= 120 && hs >= 1);
+        assert!((1..=200).contains(&ws));
+        assert!((1..=120).contains(&hs));
     }
 
     #[test]
@@ -906,7 +867,7 @@ mod tests {
         assert_eq!((sw - 16, sh - 39), (720, 1280));
 
         let (px, py, pw, ph) =
-            compute_initial_output_rect(&[primary.clone()], &primary, portrait, 16, 39);
+            compute_initial_output_rect(std::slice::from_ref(&primary), &primary, portrait, 16, 39);
         let cw = (pw - 16) as f32;
         let ch = (ph - 39) as f32;
         assert!(px >= primary.x && py >= primary.y);

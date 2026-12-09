@@ -165,6 +165,12 @@ extern "C" {
         h_px: i32,
         dpi_scale: f32,
     );
+    pub fn spotink_mac_live_output_adapt_size(
+        handle: *mut c_void,
+        content_w_px: i32,
+        content_h_px: i32,
+        dpi_scale: f32,
+    );
     pub fn spotink_mac_live_output_destroy(handle: *mut c_void);
 
     pub fn spotink_mac_enumerate_windows(out_list: *mut SpotInkMacWindowInfo, cap: u32) -> u32;

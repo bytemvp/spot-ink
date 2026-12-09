@@ -9,7 +9,9 @@ export type ToolKind =
   | "arrow"
   | "rect"
   | "ellipse"
-  | "eraser";
+  | "eraser"
+  | "laser"
+  | "number";
 
 export type ZoomMode = "off" | "local_lens";
 export type ZoomCaptureMode = "live_dxgi" | "obs_snapshot";

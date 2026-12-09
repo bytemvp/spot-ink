@@ -108,6 +108,16 @@ void spotink_x11_live_output_get_state(
 );
 void spotink_x11_live_output_send_to_bottom(void *ctx);
 void spotink_x11_live_output_reset_position(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
+void spotink_x11_live_output_adapt_size(
+    void *ctx,
+    uint32_t w,
+    uint32_t h,
+    int32_t work_x,
+    int32_t work_y,
+    int32_t work_w,
+    int32_t work_h
+);
+void spotink_x11_live_output_ensure_unminimized_at_bottom(void *ctx);
 void spotink_x11_live_output_destroy(void *ctx);
 
 void spotink_x11_ungrab_all_hotkeys(void *ctx);

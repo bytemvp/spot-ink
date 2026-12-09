@@ -3,6 +3,22 @@
 All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
 所有对 **SpotInk · 划重点** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
 
+## [v0.3.3] - 2026-12-09
+
+### Added / 新增
+- **Laser Pointer & Number Badge Tools / 激光笔与序号气泡工具**:
+  - Added **Laser Pointer** (`8`) with a 1.4s auto-fading 3-layer glow trail across Windows D2D and cross-platform `tiny-skia` compositors without polluting the undo stack. / 新增**激光笔**工具（快捷键 `8`），支持 Windows D2D 与跨平台 `tiny-skia` 合成器的 1.4 秒自动消散三层辉光轨迹，且不占用撤销历史。
+  - Added **Number Badge** (`9`) for sequential ①②③ markers with automatic counter sync across undo/redo/clear. / 新增**序号气泡**工具（快捷键 `9`），支持连续编号标注（①②③）并在撤销/重做/清空时自动同步计数。
+
+### Improved / 优化
+- **Zero-Copy Single-Window Capture / 零拷贝单窗口采集**: Upgraded Windows `LiveShareMode::Window` to borderless 60fps `WgcWindowCapturer` (`Windows.Graphics.Capture`) with automatic fallback to background `AsyncWindowCapturer` (`PrintWindow`), and unified macOS / Linux X11 live-output size adaptation and minimize-to-bottom recovery. / 将 Windows 单窗口直播采集升级为 60fps 无黄框零拷贝 `WgcWindowCapturer`，保留 `AsyncWindowCapturer` 自动回退；同步完善 macOS 与 Linux X11 直播窗口的源尺寸自适应与最小化防断流机制。
+- **GPU & Config Performance / 渲染与配置性能**: Reused persistent D2D solid brushes, added `FreehandGeometryCache` for Bezier stroke geometry & highlighter bounding boxes, and introduced debounced async background `ConfigSaver` (`400ms`) with shutdown flush. / 复用持久 D2D 纯色画刷并引入 `FreehandGeometryCache` 缓存手绘贝塞尔几何体与荧光笔包围盒；配置保存改为 400ms 防抖异步后台写入并在退出时同步刷盘。
+- **Toolbar & Dark Mode UI / 工具条高度与黑夜模式对比度**: Unified collapsed and horizontal expanded toolbar heights (`42px` capsule / `62px` window) and fixed invalid Tailwind `/12` opacity classes so dark-mode magnifier controls display clearly. / 统一工具条收起与展开状态高度（`42px` 胶囊 / `62px` 窗口），并修复无效的 Tailwind `/12` 透明类名以提升黑夜模式下放大镜区域对比度。
+- **CI & Docs / 工程规范与文档**: Added `cargo clippy --all-targets -- -D warnings` to CI and synchronized `README.md` / `README.zh-CN.md`. / 在 CI 中加入严格 `cargo clippy` 检查并同步更新中英文 README。
+
+### Fixed / 修复
+- **Windows Native Icons / Windows 任务管理器与托盘图标**: Bypassed `tao`/`tray-icon` 1bpp `and_mask` icon corruption via native `LoadImageW`/`CreateIconFromResourceEx` icons for `SpotInk Toolbar`, Settings, `LiveOutputWindow`, `OverlayWindow`, and the system tray. / 绕过 `tao`/`tray-icon` 的 1bpp 掩码损坏问题，修复任务管理器子进程与系统托盘图标撕裂。
+
 ## [v0.3.2] - 2026-12-09
 
 ### Added / 新增

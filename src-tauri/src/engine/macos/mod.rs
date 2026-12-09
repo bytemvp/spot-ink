@@ -17,7 +17,8 @@ mod runtime {
     };
     use crate::engine::annotation::{AnnotationEngine, NormPoint};
     use crate::engine::effects::{
-        is_visual_point_in_lens, lens_transform, EffectState, NormRect,
+        compute_adapted_live_output_size, is_visual_point_in_lens, lens_transform, EffectState,
+        NormRect,
     };
     use crate::engine::gpu_compositor::{
         render_screenshot_cpu_fallback, save_and_copy_screenshot, CompositorSceneInput,
@@ -213,8 +214,8 @@ mod runtime {
                         let _ = hub.tx.send(MacEvent::DrawingEditHotkey(DrawingHotkey::Redo));
                         return 1;
                     }
-                    // Tool keys 1..7 without modifiers
-                    if (b'1' as u32..=b'7' as u32).contains(&vk)
+                    // Tool keys 1..9 without modifiers
+                    if (b'1' as u32..=b'9' as u32).contains(&vk)
                         && !shift
                         && !ctrl
                         && !cmd
@@ -432,6 +433,9 @@ mod runtime {
         region_rect: RegionRect,
         bound_window_hwnd: isize,
         bound_window_title: String,
+        last_bound_window_bounds: Option<RegionRect>,
+        live_last_source_size: Option<(u32, u32)>,
+        live_last_adapt_at: Option<Instant>,
         available_windows: Vec<BindableWindowInfo>,
         last_screenshot_path: Option<String>,
         last_screenshot_at: u64,
@@ -465,7 +469,9 @@ mod runtime {
         }
 
         fn needs_vsync_loop(&self) -> bool {
-            self.effects.needs_follow_loop() || self.live_share_mode != LiveShareMode::Off
+            self.effects.needs_follow_loop()
+                || self.annotations.has_active_laser()
+                || self.live_share_mode != LiveShareMode::Off
         }
 
         fn refresh_permissions(&mut self) {
@@ -587,29 +593,31 @@ mod runtime {
         }
 
         fn persist_config(&self) {
-            let mut cfg = self.shared.config.write();
-            cfg.color_hex = self.color_hex.clone();
-            cfg.stroke_width = self.stroke_width;
-            cfg.highlighter_width = self.highlighter_width;
-            cfg.palette = self.palette.clone();
-            cfg.auto_clear_on_click_through = self.auto_clear_on_click_through;
-            cfg.preferred_monitor_name =
-                self.monitors.get(self.active_monitor_id).map(|m| m.name.clone());
-            cfg.zoom_capture_mode = self.effects.zoom_capture_mode;
-            cfg.zoom_factor = self.effects.target_zoom_factor;
-            cfg.lens_size = self.effects.lens_size;
-            cfg.lens_width = self.effects.lens_width;
-            cfg.lens_height = self.effects.lens_height;
-            cfg.lens_shape = self.effects.lens_shape;
-            cfg.spotlight_shape = self.effects.spotlight_shape;
-            cfg.spotlight_radius = self.effects.spotlight_radius;
-            cfg.spotlight_opacity = self.effects.spotlight_opacity;
-            cfg.spotlight_feather = self.effects.spotlight_feather;
-            cfg.region_aspect = self.region_aspect;
-            cfg.last_region_rect = Some(self.region_rect);
-            cfg.launch_at_startup = self.launch_at_startup;
-            cfg.hotkeys = self.hotkeys.clone();
-            let _ = cfg.save();
+            {
+                let mut cfg = self.shared.config.write();
+                cfg.color_hex = self.color_hex.clone();
+                cfg.stroke_width = self.stroke_width;
+                cfg.highlighter_width = self.highlighter_width;
+                cfg.palette = self.palette.clone();
+                cfg.auto_clear_on_click_through = self.auto_clear_on_click_through;
+                cfg.preferred_monitor_name =
+                    self.monitors.get(self.active_monitor_id).map(|m| m.name.clone());
+                cfg.zoom_capture_mode = self.effects.zoom_capture_mode;
+                cfg.zoom_factor = self.effects.target_zoom_factor;
+                cfg.lens_size = self.effects.lens_size;
+                cfg.lens_width = self.effects.lens_width;
+                cfg.lens_height = self.effects.lens_height;
+                cfg.lens_shape = self.effects.lens_shape;
+                cfg.spotlight_shape = self.effects.spotlight_shape;
+                cfg.spotlight_radius = self.effects.spotlight_radius;
+                cfg.spotlight_opacity = self.effects.spotlight_opacity;
+                cfg.spotlight_feather = self.effects.spotlight_feather;
+                cfg.region_aspect = self.region_aspect;
+                cfg.last_region_rect = Some(self.region_rect);
+                cfg.launch_at_startup = self.launch_at_startup;
+                cfg.hotkeys = self.hotkeys.clone();
+            }
+            self.shared.schedule_config_save();
         }
 
         fn sync_ui(&self) {
@@ -765,6 +773,11 @@ mod runtime {
             }
             self.live_share_mode = mode;
             let mon = self.current_monitor();
+            if mode != LiveShareMode::Window {
+                self.last_bound_window_bounds = None;
+            }
+            self.live_last_source_size = None;
+            self.live_last_adapt_at = None;
 
             match mode {
                 LiveShareMode::Off => {
@@ -777,6 +790,9 @@ mod runtime {
                         unsafe { spotink_mac_live_output_destroy(self.live_output_handle) };
                         self.live_output_handle = std::ptr::null_mut();
                     }
+                    self.last_bound_window_bounds = None;
+                    self.live_last_source_size = None;
+                    self.live_last_adapt_at = None;
                 }
                 LiveShareMode::Region => {
                     self.region_rect = apply_aspect_to_region(self.region_rect, self.region_aspect, &mon);
@@ -840,12 +856,45 @@ mod runtime {
             self.sync_ui();
         }
 
+        fn active_live_source_dimensions(&self, mon: &MonitorInfo) -> (u32, u32) {
+            if self.live_share_mode == LiveShareMode::Window && self.bound_window_hwnd != 0 {
+                let mut wx = 0;
+                let mut wy = 0;
+                let mut ww = 0;
+                let mut wh = 0;
+                let ok = unsafe {
+                    spotink_mac_get_window_bounds_px(
+                        self.bound_window_hwnd as u32,
+                        mon.dpi_scale,
+                        &mut wx,
+                        &mut wy,
+                        &mut ww,
+                        &mut wh,
+                    ) != 0
+                };
+                if ok && ww > 0 && wh > 0 {
+                    return (ww as u32, wh as u32);
+                }
+                if let Some(bounds) = self.last_bound_window_bounds {
+                    return (bounds.width.max(1) as u32, bounds.height.max(1) as u32);
+                }
+            }
+            (
+                self.region_rect.width.max(1) as u32,
+                self.region_rect.height.max(1) as u32,
+            )
+        }
+
         fn ensure_live_output_window(&mut self, mon: &MonitorInfo) {
             if !self.live_output_handle.is_null() {
                 return;
             }
-            let out_w = (self.region_rect.width.clamp(480, 1280)) as i32;
-            let out_h = (self.region_rect.height.clamp(300, 800)) as i32;
+            let (src_w, src_h) = self.active_live_source_dimensions(mon);
+            let max_cw = ((mon.width as f32 * 0.76).round() as u32).max(240);
+            let max_ch = ((mon.height as f32 * 0.76).round() as u32).max(160);
+            let (cw, ch) = compute_adapted_live_output_size(src_w, src_h, max_cw, max_ch, 240, 160);
+            let out_w = cw as i32;
+            let out_h = ch as i32;
             let out_x = mon.x + ((mon.width - out_w) / 2).max(20);
             let out_y = mon.y + ((mon.height - out_h) / 2).max(20);
             let handle = unsafe {
@@ -861,6 +910,8 @@ mod runtime {
             };
             if !handle.is_null() {
                 self.live_output_handle = handle;
+                self.live_last_source_size = Some((src_w, src_h));
+                self.live_last_adapt_at = Some(Instant::now());
                 let ns_view = unsafe { spotink_mac_live_output_ns_view(handle) };
                 if let Some(comp) = self.compositor.as_ref() {
                     if let Ok(surf) = unsafe {
@@ -876,6 +927,43 @@ mod runtime {
                     }
                 }
             }
+        }
+
+        fn adapt_live_output_to_source(
+            &mut self,
+            src_w: u32,
+            src_h: u32,
+            mon: &MonitorInfo,
+        ) -> bool {
+            if self.live_output_handle.is_null() {
+                return false;
+            }
+            let sw = src_w.max(1);
+            let sh = src_h.max(1);
+            if self.live_last_source_size == Some((sw, sh)) {
+                return false;
+            }
+            if let Some(last) = self.live_last_adapt_at {
+                if self.live_last_source_size.is_some()
+                    && last.elapsed() < Duration::from_millis(120)
+                {
+                    return false;
+                }
+            }
+            let max_cw = ((mon.width as f32 * 0.76).round() as u32).max(240);
+            let max_ch = ((mon.height as f32 * 0.76).round() as u32).max(160);
+            let (cw, ch) = compute_adapted_live_output_size(sw, sh, max_cw, max_ch, 240, 160);
+            unsafe {
+                spotink_mac_live_output_adapt_size(
+                    self.live_output_handle,
+                    cw as i32,
+                    ch as i32,
+                    mon.dpi_scale,
+                );
+            }
+            self.live_last_source_size = Some((sw, sh));
+            self.live_last_adapt_at = Some(Instant::now());
+            true
         }
 
         fn select_monitor(&mut self, id: usize) {
@@ -1078,6 +1166,14 @@ mod runtime {
                             self.live_output_dirty = true;
                             self.sync_ui();
                         }
+                    } else if self.active_tool == ToolKind::Laser {
+                        let color = parse_hex_color(&self.color_hex);
+                        let width = (self.stroke_width / zoom_div).max(2.0);
+                        self.annotations.begin_laser(pt, color, width);
+                        self.render_pending = true;
+                        if self.live_share_mode != LiveShareMode::Off {
+                            self.live_output_dirty = true;
+                        }
                     } else {
                         let color = parse_hex_color(&self.color_hex);
                         let base_width = if self.active_tool == ToolKind::Highlighter {
@@ -1111,6 +1207,13 @@ mod runtime {
                             self.live_output_dirty = true;
                             self.sync_ui();
                         }
+                    } else if self.active_tool == ToolKind::Laser {
+                        if self.annotations.update_laser(pt, mon_w, mon_h) {
+                            self.render_pending = true;
+                            if self.live_share_mode != LiveShareMode::Off {
+                                self.live_output_dirty = true;
+                            }
+                        }
                     } else if self.annotations.update_stroke(pt, shift_held, mon_w, mon_h) {
                         self.render_pending = true;
                         self.live_output_dirty = true;
@@ -1140,6 +1243,14 @@ mod runtime {
                         self.sync_ui();
                         return;
                     }
+                    if self.active_tool == ToolKind::Laser {
+                        self.annotations.end_laser();
+                        self.render_pending = true;
+                        if self.live_share_mode != LiveShareMode::Off {
+                            self.live_output_dirty = true;
+                        }
+                        return;
+                    }
                     if self.annotations.end_stroke(mon_w, mon_h) {
                         self.render_pending = true;
                         self.live_output_dirty = true;
@@ -1159,6 +1270,7 @@ mod runtime {
                     } else if self.is_dragging {
                         self.is_dragging = false;
                         self.annotations.cancel_draft();
+                        self.annotations.end_laser();
                         self.render_pending = true;
                     }
                 }
@@ -1557,6 +1669,9 @@ mod runtime {
                 }
                 EngineCommand::BindWindow(wid) => {
                     self.bound_window_hwnd = wid;
+                    self.last_bound_window_bounds = None;
+                    self.live_last_source_size = None;
+                    self.live_last_adapt_at = None;
                     self.bound_window_title = self
                         .available_windows
                         .iter()
@@ -1579,8 +1694,13 @@ mod runtime {
                 EngineCommand::ResetLiveOutputPosition => {
                     if !self.live_output_handle.is_null() {
                         let mon = self.current_monitor();
-                        let ow = self.region_rect.width.clamp(480, 1280);
-                        let oh = self.region_rect.height.clamp(300, 800);
+                        let (src_w, src_h) = self.active_live_source_dimensions(&mon);
+                        let max_cw = ((mon.width as f32 * 0.76).round() as u32).max(240);
+                        let max_ch = ((mon.height as f32 * 0.76).round() as u32).max(160);
+                        let (cw, ch) =
+                            compute_adapted_live_output_size(src_w, src_h, max_cw, max_ch, 240, 160);
+                        let ow = cw as i32;
+                        let oh = ch as i32;
                         let ox = mon.x + ((mon.width - ow) / 2).max(20);
                         let oy = mon.y + ((mon.height - oh) / 2).max(20);
                         unsafe {
@@ -1593,6 +1713,8 @@ mod runtime {
                                 mon.dpi_scale,
                             );
                         }
+                        self.live_last_source_size = Some((src_w, src_h));
+                        self.live_last_adapt_at = Some(Instant::now());
                         self.live_output_dirty = true;
                     }
                 }
@@ -1631,7 +1753,6 @@ mod runtime {
                 EngineCommand::ResetAllConfig => {
                     let _ = apply_launch_at_startup(false);
                     let cfg = AppConfig::default();
-                    let _ = cfg.save();
                     self.color_hex = cfg.color_hex.clone();
                     self.stroke_width = cfg.stroke_width;
                     self.highlighter_width = cfg.highlighter_width;
@@ -1665,6 +1786,7 @@ mod runtime {
                         last_region_rect: Some(self.region_rect),
                         ..AppConfig::default()
                     };
+                    self.shared.schedule_config_save();
                     self.render_pending = true;
                     self.live_output_dirty = true;
                     self.sync_ui();
@@ -1677,6 +1799,7 @@ mod runtime {
                 }
                 EngineCommand::Shutdown => {
                     self.persist_config();
+                    self.shared.flush_config_sync();
                     self.quit_requested = true;
                 }
             }
@@ -1726,8 +1849,8 @@ mod runtime {
                 LiveShareMode::Window if self.bound_window_hwnd != 0 => {
                     let mut wx = 0;
                     let mut wy = 0;
-                    let mut ww = 1280;
-                    let mut wh = 720;
+                    let mut ww = 0;
+                    let mut wh = 0;
                     let ok = unsafe {
                         spotink_mac_get_window_bounds_px(
                             self.bound_window_hwnd as u32,
@@ -1739,8 +1862,24 @@ mod runtime {
                         ) != 0
                     };
                     if ok && ww > 0 && wh > 0 {
+                        self.last_bound_window_bounds = Some(RegionRect {
+                            x: wx,
+                            y: wy,
+                            width: ww,
+                            height: wh,
+                        });
                         (
                             Some(((wx - mon.x) as f32, (wy - mon.y) as f32, ww as f32, wh as f32)),
+                            true,
+                        )
+                    } else if let Some(bounds) = self.last_bound_window_bounds {
+                        (
+                            Some((
+                                (bounds.x - mon.x) as f32,
+                                (bounds.y - mon.y) as f32,
+                                bounds.width as f32,
+                                bounds.height as f32,
+                            )),
                             true,
                         )
                     } else {
@@ -1758,6 +1897,19 @@ mod runtime {
                 ),
                 _ => (None, false),
             };
+
+            if let Some((_, _, sw, sh)) = source_rect_local {
+                if self.adapt_live_output_to_source(sw.round().max(1.0) as u32, sh.round().max(1.0) as u32, &mon) {
+                    unsafe {
+                        spotink_mac_live_output_get_size_px(
+                            self.live_output_handle,
+                            &mut ow,
+                            &mut oh,
+                            &mut minimized,
+                        );
+                    }
+                }
+            }
 
             if let (Some(comp), Some(surf)) = (self.compositor.as_mut(), self.live_output_surface.as_mut()) {
                 comp.resize_surface(surf, ow, oh);
@@ -1824,6 +1976,13 @@ mod runtime {
                     c.upload_window_frame(&wframe);
                 }
                 if self.live_share_mode == LiveShareMode::Window {
+                    self.live_output_dirty = true;
+                }
+            }
+
+            if self.annotations.tick_laser(dt) {
+                self.render_pending = true;
+                if self.live_share_mode != LiveShareMode::Off {
                     self.live_output_dirty = true;
                 }
             }
@@ -1970,6 +2129,9 @@ mod runtime {
                     region_rect: initial_region,
                     bound_window_hwnd: 0,
                     bound_window_title: String::new(),
+                    last_bound_window_bounds: None,
+                    live_last_source_size: None,
+                    live_last_adapt_at: None,
                     available_windows: enumerate_bindable_windows_mac(),
                     last_screenshot_path: None,
                     last_screenshot_at: 0,
@@ -2053,7 +2215,9 @@ mod runtime {
                                             3 => ToolKind::Arrow,
                                             4 => ToolKind::Rect,
                                             5 => ToolKind::Ellipse,
-                                            _ => ToolKind::Eraser,
+                                            6 => ToolKind::Eraser,
+                                            7 => ToolKind::Laser,
+                                            _ => ToolKind::Number,
                                         };
                                         runtime.active_tool = tool;
                                         runtime.set_drawing_mode(true);

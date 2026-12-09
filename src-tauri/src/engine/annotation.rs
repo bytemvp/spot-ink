@@ -1,6 +1,26 @@
 use crate::state::{ColorRgba, ToolKind};
 
 const MAX_UNDO_HISTORY: usize = 100;
+pub const LASER_TRAIL_LIFETIME_SECS: f32 = 1.4;
+const MAX_ACTIVE_LASER_STROKES: usize = 16;
+
+/// Shared screen-space radius for `NumberBadge` so D2D, tiny-skia, and eraser hit-testing align.
+pub fn number_badge_radius_px(stroke_width: f32, dpi_scale: f32) -> f32 {
+    (13.0 + stroke_width * 1.15).clamp(14.0, 28.0) * dpi_scale.max(0.5)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LaserPoint {
+    pub pt: NormPoint,
+    pub age: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct LaserStroke {
+    pub color: ColorRgba,
+    pub stroke_width: f32,
+    pub points: Vec<LaserPoint>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NormPoint {
@@ -49,6 +69,10 @@ pub enum AnnotationShape {
         start: NormPoint,
         end: NormPoint,
     },
+    NumberBadge {
+        center: NormPoint,
+        number: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +94,8 @@ enum HistoryAction {
 pub struct AnnotationEngine {
     items: Vec<AnnotationItem>,
     draft: Option<AnnotationItem>,
+    laser_strokes: Vec<LaserStroke>,
+    active_laser_drawing: bool,
     undo_stack: Vec<HistoryAction>,
     redo_stack: Vec<HistoryAction>,
     next_id: u64,
@@ -81,6 +107,8 @@ impl AnnotationEngine {
         Self {
             items: Vec::new(),
             draft: None,
+            laser_strokes: Vec::new(),
+            active_laser_drawing: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             next_id: 1,
@@ -94,6 +122,26 @@ impl AnnotationEngine {
 
     pub fn draft(&self) -> Option<&AnnotationItem> {
         self.draft.as_ref()
+    }
+
+    pub fn laser_strokes(&self) -> &[LaserStroke] {
+        &self.laser_strokes
+    }
+
+    pub fn has_active_laser(&self) -> bool {
+        !self.laser_strokes.is_empty()
+    }
+
+    pub fn next_badge_number(&self) -> u32 {
+        self.items
+            .iter()
+            .filter_map(|it| match it.shape {
+                AnnotationShape::NumberBadge { number, .. } => Some(number),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -133,7 +181,11 @@ impl AnnotationEngine {
             ToolKind::Arrow => AnnotationShape::Arrow { start, end: start },
             ToolKind::Rect => AnnotationShape::Rect { start, end: start },
             ToolKind::Ellipse => AnnotationShape::Ellipse { start, end: start },
-            ToolKind::Pointer | ToolKind::Eraser => return,
+            ToolKind::Number => AnnotationShape::NumberBadge {
+                center: start,
+                number: self.next_badge_number(),
+            },
+            ToolKind::Pointer | ToolKind::Eraser | ToolKind::Laser => return,
         };
 
         let id = self.next_id;
@@ -190,6 +242,11 @@ impl AnnotationEngine {
                 self.revision = self.revision.wrapping_add(1);
                 true
             }
+            AnnotationShape::NumberBadge { center, .. } => {
+                *center = current;
+                self.revision = self.revision.wrapping_add(1);
+                true
+            }
         }
     }
 
@@ -222,6 +279,7 @@ impl AnnotationEngine {
                 let (ex, ey) = end.to_px(canvas_w, canvas_h);
                 ((ex - sx).powi(2) + (ey - sy).powi(2)) >= 9.0
             }
+            AnnotationShape::NumberBadge { .. } => true,
         };
 
         if !valid {
@@ -241,6 +299,77 @@ impl AnnotationEngine {
         had
     }
 
+    /// Starts a transient laser pointer trail that auto-fades and does not pollute undo history.
+    pub fn begin_laser(&mut self, start: NormPoint, color: ColorRgba, stroke_width: f32) {
+        if self.laser_strokes.len() >= MAX_ACTIVE_LASER_STROKES {
+            self.laser_strokes.remove(0);
+        }
+        self.laser_strokes.push(LaserStroke {
+            color,
+            stroke_width: (stroke_width * 1.35).clamp(4.0, 20.0),
+            points: vec![LaserPoint { pt: start, age: 0.0 }],
+        });
+        self.active_laser_drawing = true;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn update_laser(&mut self, current: NormPoint, canvas_w: f32, canvas_h: f32) -> bool {
+        if !self.active_laser_drawing {
+            return false;
+        }
+        let Some(stroke) = self.laser_strokes.last_mut() else {
+            return false;
+        };
+        if let Some(last) = stroke.points.last() {
+            let (lx, ly) = last.pt.to_px(canvas_w, canvas_h);
+            let (cx, cy) = current.to_px(canvas_w, canvas_h);
+            if (cx - lx).powi(2) + (cy - ly).powi(2) < 4.0 {
+                return false;
+            }
+        }
+        stroke.points.push(LaserPoint {
+            pt: current,
+            age: 0.0,
+        });
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
+    pub fn end_laser(&mut self) {
+        if !self.active_laser_drawing {
+            return;
+        }
+        self.active_laser_drawing = false;
+        if let Some(stroke) = self.laser_strokes.last_mut() {
+            if stroke.points.len() == 1 {
+                let pt = stroke.points[0].pt;
+                stroke.points.push(LaserPoint {
+                    pt: NormPoint::new(pt.x + 0.0005, pt.y + 0.0005),
+                    age: 0.0,
+                });
+            }
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn tick_laser(&mut self, dt_secs: f32) -> bool {
+        if self.laser_strokes.is_empty() {
+            return false;
+        }
+        let step = dt_secs.clamp(0.0, 0.1);
+        for stroke in &mut self.laser_strokes {
+            for p in &mut stroke.points {
+                p.age += step;
+            }
+            stroke
+                .points
+                .retain(|p| p.age < LASER_TRAIL_LIFETIME_SECS);
+        }
+        self.laser_strokes.retain(|s| !s.points.is_empty());
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
     /// Erases the topmost annotation intersecting `pt` within `hit_radius_px`.
     pub fn erase_at(
         &mut self,
@@ -252,7 +381,12 @@ impl AnnotationEngine {
         let (px, py) = pt.to_px(canvas_w, canvas_h);
         for idx in (0..self.items.len()).rev() {
             let item = &self.items[idx];
-            let radius = hit_radius_px.max(item.stroke_width * 0.6 + 4.0);
+            let radius = match item.shape {
+                AnnotationShape::NumberBadge { .. } => {
+                    hit_radius_px.max(number_badge_radius_px(item.stroke_width, 1.0))
+                }
+                _ => hit_radius_px.max(item.stroke_width * 0.6 + 4.0),
+            };
             if hit_test_shape(&item.shape, px, py, radius, canvas_w, canvas_h) {
                 let removed = self.items.remove(idx);
                 self.push_undo(HistoryAction::Erase {
@@ -321,11 +455,14 @@ impl AnnotationEngine {
 
     pub fn clear(&mut self) -> bool {
         let had_draft = self.draft.take().is_some();
+        let had_laser = !self.laser_strokes.is_empty();
+        self.laser_strokes.clear();
+        self.active_laser_drawing = false;
         if self.items.is_empty() {
-            if had_draft {
+            if had_draft || had_laser {
                 self.revision = self.revision.wrapping_add(1);
             }
-            return false;
+            return had_laser;
         }
         let snapshot = std::mem::take(&mut self.items);
         self.push_undo(HistoryAction::Clear(snapshot));
@@ -426,6 +563,10 @@ fn hit_test_shape(
             let closest_y = cy + (py - cy) / norm_r;
             let dist = ((px - closest_x).powi(2) + (py - closest_y).powi(2)).sqrt();
             dist <= radius
+        }
+        AnnotationShape::NumberBadge { center, .. } => {
+            let (cx, cy) = center.to_px(w, h);
+            ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() <= radius
         }
     }
 }
@@ -558,5 +699,49 @@ mod tests {
 
         assert!(eng.clear());
         assert!(eng.revision() > prev);
+    }
+
+    #[test]
+    fn number_badge_auto_increments_and_resets_after_undo_and_clear() {
+        let mut eng = AnnotationEngine::new();
+        let w = 1920.0;
+        let h = 1080.0;
+
+        eng.begin_stroke(ToolKind::Number, NormPoint::from_px(100.0, 100.0, w, h), ColorRgba::default(), 4.0);
+        assert!(eng.end_stroke(w, h));
+        eng.begin_stroke(ToolKind::Number, NormPoint::from_px(250.0, 180.0, w, h), ColorRgba::default(), 4.0);
+        assert!(eng.end_stroke(w, h));
+
+        assert_eq!(eng.len(), 2);
+        assert!(matches!(eng.items()[0].shape, AnnotationShape::NumberBadge { number: 1, .. }));
+        assert!(matches!(eng.items()[1].shape, AnnotationShape::NumberBadge { number: 2, .. }));
+        assert_eq!(eng.next_badge_number(), 3);
+
+        assert!(eng.undo());
+        assert_eq!(eng.next_badge_number(), 2);
+
+        assert!(eng.clear());
+        assert_eq!(eng.next_badge_number(), 1);
+    }
+
+    #[test]
+    fn laser_trail_fades_out_and_clears_after_lifetime() {
+        let mut eng = AnnotationEngine::new();
+        let w = 1920.0;
+        let h = 1080.0;
+
+        eng.begin_laser(NormPoint::from_px(100.0, 100.0, w, h), ColorRgba::default(), 4.0);
+        assert!(eng.update_laser(NormPoint::from_px(180.0, 140.0, w, h), w, h));
+        eng.end_laser();
+        assert!(eng.has_active_laser());
+        // Laser strokes are ephemeral and should not enter permanent annotations or undo stack.
+        assert_eq!(eng.len(), 0);
+        assert!(!eng.can_undo());
+
+        for _ in 0..20 {
+            let _ = eng.tick_laser(0.1);
+        }
+        assert!(!eng.has_active_laser());
+        assert!(!eng.tick_laser(0.016));
     }
 }

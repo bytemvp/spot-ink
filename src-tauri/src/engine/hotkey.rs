@@ -65,6 +65,10 @@ pub const HK_TOOL_5: i32 = 2015;
 pub const HK_TOOL_6: i32 = 2016;
 #[cfg(target_os = "windows")]
 pub const HK_TOOL_7: i32 = 2017;
+#[cfg(target_os = "windows")]
+pub const HK_TOOL_8: i32 = 2018;
+#[cfg(target_os = "windows")]
+pub const HK_TOOL_9: i32 = 2019;
 
 pub struct HotkeyActionMeta {
     #[cfg(target_os = "windows")]
@@ -449,7 +453,7 @@ pub fn register_drawing_hotkeys(hwnd: HWND) {
         let none = HOT_KEY_MODIFIERS(0) | MOD_NOREPEAT;
         let _ = RegisterHotKey(hwnd, HK_UNDO, ctrl, b'Z' as u32);
         let _ = RegisterHotKey(hwnd, HK_REDO, ctrl, b'Y' as u32);
-        for (idx, vk) in (b'1'..=b'7').enumerate() {
+        for (idx, vk) in (b'1'..=b'9').enumerate() {
             let _ = RegisterHotKey(hwnd, HK_TOOL_1 + idx as i32, none, vk as u32);
         }
     }
@@ -460,7 +464,7 @@ pub fn unregister_drawing_hotkeys(hwnd: HWND) {
     unsafe {
         let _ = UnregisterHotKey(hwnd, HK_UNDO);
         let _ = UnregisterHotKey(hwnd, HK_REDO);
-        for idx in 0..7 {
+        for idx in 0..9 {
             let _ = UnregisterHotKey(hwnd, HK_TOOL_1 + idx);
         }
     }

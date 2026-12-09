@@ -13,6 +13,7 @@ import {
   Eye,
   EyeOff,
   GripVertical,
+  Hash,
   Highlighter,
   Minus,
   Monitor,
@@ -27,6 +28,7 @@ import {
   Search,
   Settings,
   Snowflake,
+  Sparkles,
   Square,
   Sun,
   Trash2,
@@ -55,9 +57,13 @@ const DRAWING_TOOLS: {
   { id: "rect", label: "矩形框", shortcut: "5", icon: Square },
   { id: "ellipse", label: "圆形框", shortcut: "6", icon: Circle },
   { id: "eraser", label: "橡皮擦", shortcut: "7", icon: Eraser },
+  { id: "laser", label: "激光笔（自动淡出尾迹）", shortcut: "8", icon: Sparkles },
+  { id: "number", label: "序号气泡（① ② ③）", shortcut: "9", icon: Hash },
 ];
 
 const WIN_PAD = 10;
+const HORIZONTAL_PILL_H = 42;
+const HORIZONTAL_WIN_H = HORIZONTAL_PILL_H + WIN_PAD * 2;
 const SHRINK_DELAY_MS = 205;
 
 export const ToolbarApp: React.FC = () => {
@@ -139,8 +145,7 @@ export const ToolbarApp: React.FC = () => {
 
       if (store.toolbar_collapsed) {
         const w = Math.ceil(pill.offsetWidth) + WIN_PAD * 2;
-        const h = Math.ceil(pill.offsetHeight) + WIN_PAD * 2;
-        return w > 24 && h > 24 ? { w, h } : null;
+        return w > 24 ? { w, h: HORIZONTAL_WIN_H } : null;
       }
 
       const cs = window.getComputedStyle(pill);
@@ -161,22 +166,18 @@ export const ToolbarApp: React.FC = () => {
 
       if (!isVertical) {
         let contentW = 0;
-        let maxH = 0;
         for (const slot of slots) {
           contentW += slot.offsetWidth;
-          if (slot.offsetHeight > maxH) maxH = slot.offsetHeight;
         }
         if (wantAnn && annEl) {
           contentW += annEl.offsetWidth;
-          if (annEl.offsetHeight > maxH) maxH = annEl.offsetHeight;
         }
         if (wantZoom && zoomEl) {
           contentW += zoomEl.offsetWidth;
-          if (zoomEl.offsetHeight > maxH) maxH = zoomEl.offsetHeight;
         }
         return {
           w: Math.max(48, Math.ceil(contentW + padX) + WIN_PAD * 2),
-          h: Math.max(36, Math.ceil(maxH + padY) + WIN_PAD * 2),
+          h: HORIZONTAL_WIN_H,
         };
       } else {
         let contentH = 0;
@@ -310,34 +311,35 @@ export const ToolbarApp: React.FC = () => {
       <div className="w-full h-full flex items-start justify-start p-[10px] overflow-hidden bg-transparent">
         <div
           ref={pillRef}
-          className="w-max h-10 px-2.5 rounded-xl bg-white dark:bg-[#14161B] border border-zinc-300/90 dark:border-zinc-600/80 shadow-[0_2px_8px_rgba(0,0,0,0.18)] flex items-center gap-2 text-zinc-800 dark:text-zinc-100 select-none whitespace-nowrap shrink-0"
+          className="w-max h-[42px] px-2 rounded-xl bg-white dark:bg-[#14161B] border border-zinc-300/90 dark:border-zinc-600/80 shadow-[0_2px_8px_rgba(0,0,0,0.18)] flex items-center gap-1 text-zinc-800 dark:text-zinc-100 select-none whitespace-nowrap shrink-0"
         >
           <div
             data-tauri-drag-region
-            className="cursor-grab active:cursor-grabbing text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 p-0.5"
+            className="cursor-grab active:cursor-grabbing text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-200 p-1 shrink-0"
             title="拖拽工具条"
           >
             <GripVertical className="w-4 h-4 pointer-events-none" />
           </div>
           <button
             onClick={() => store.setDrawingMode(!store.drawing_mode)}
-            className={`toolbar-btn px-2 py-1 rounded-lg text-xs font-medium ${
+            className={`toolbar-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium shrink-0 ${
               store.drawing_mode
-                ? "bg-blue-600 text-white shadow-sm"
-                : "bg-zinc-200/80 text-zinc-700 hover:bg-zinc-300/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                ? "bg-blue-600 text-white shadow-sm ring-1 ring-blue-400/70"
+                : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200/90 hover:text-zinc-950 dark:bg-white/5 dark:text-zinc-200 dark:hover:bg-white/15 dark:hover:text-white"
             }`}
             title={`切换 标注 / 穿透 (${hk("toggle_draw", "Ctrl+Shift+D")})`}
           >
-            {store.drawing_mode ? "标注中" : "标注"}
+            <Pen className="w-3.5 h-3.5" />
+            <span>标注</span>
           </button>
           {zoomActive && (
-            <span className="text-[11px] font-mono text-sky-700 dark:text-sky-300">
+            <span className="px-1 text-[11px] font-mono text-sky-700 dark:text-sky-300 shrink-0">
               {store.zoom_factor.toFixed(1)}x
             </span>
           )}
           <button
             onClick={() => store.setCollapsed(false)}
-            className="toolbar-btn p-1 rounded-lg hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-600 dark:text-zinc-300"
+            className="toolbar-btn p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-200/80 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white shrink-0"
             title="展开工具条"
           >
             <ChevronRight className="w-4 h-4" />
@@ -353,8 +355,8 @@ export const ToolbarApp: React.FC = () => {
     <div className="w-full h-full flex items-start justify-start p-[10px] overflow-hidden bg-transparent">
       <div
         ref={pillRef}
-        className={`w-max h-max rounded-xl bg-white dark:bg-[#14161B] border border-zinc-300/90 dark:border-zinc-600/80 shadow-[0_2px_8px_rgba(0,0,0,0.18)] text-zinc-800 dark:text-zinc-100 select-none flex items-center whitespace-nowrap shrink-0 ${
-          isVertical ? "flex-col py-2 px-1.5" : "flex-row px-2 py-1.5"
+        className={`w-max rounded-xl bg-white dark:bg-[#14161B] border border-zinc-300/90 dark:border-zinc-600/80 shadow-[0_2px_8px_rgba(0,0,0,0.18)] text-zinc-800 dark:text-zinc-100 select-none flex items-center whitespace-nowrap shrink-0 ${
+          isVertical ? "h-max flex-col py-2 px-1.5" : "h-[42px] flex-row px-2"
         }`}
       >
         {/* Static Slot 1: Drag Handle + Annotation Toggle */}
@@ -374,7 +376,7 @@ export const ToolbarApp: React.FC = () => {
             className={`toolbar-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium shrink-0 ${
               store.drawing_mode
                 ? "bg-blue-600 text-white shadow-sm ring-1 ring-blue-400/70"
-                : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200/90 hover:text-zinc-950 dark:bg-white/5 dark:text-zinc-200 dark:hover:bg-white/12 dark:hover:text-white"
+                : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200/90 hover:text-zinc-950 dark:bg-white/5 dark:text-zinc-200 dark:hover:bg-white/15 dark:hover:text-white"
             }`}
             title={
               store.drawing_mode
@@ -546,27 +548,27 @@ export const ToolbarApp: React.FC = () => {
               }`}
             >
               <div
-                className={`flex items-center gap-0.5 rounded-lg bg-sky-50/90 dark:bg-sky-500/12 border border-sky-300/80 dark:border-sky-400/30 px-1 py-0.5 ${
+                className={`flex items-center gap-0.5 rounded-lg bg-sky-50/90 dark:bg-sky-950/80 border border-sky-300/80 dark:border-sky-400/40 px-1 py-0.5 ${
                   isVertical ? "flex-col" : "flex-row"
                 }`}
               >
                 <button
                   onClick={() => store.stepZoomFactor(-0.25)}
-                  className="toolbar-btn p-1 rounded-md text-sky-700 hover:bg-sky-200/70 dark:text-sky-200 dark:hover:bg-sky-500/25"
+                  className="toolbar-btn p-1 rounded-md text-sky-700 hover:bg-sky-200/70 dark:text-sky-100 dark:hover:bg-sky-400/20"
                   title={`减小放大倍率 (${hk("zoom_out", "Ctrl+Shift+-")})`}
                 >
                   <Minus className="w-3 h-3" />
                 </button>
                 <button
                   onClick={cycleZoomPreset}
-                  className="toolbar-btn px-1 text-[11px] font-mono font-medium text-sky-800 hover:text-sky-950 dark:text-sky-200 dark:hover:text-white"
+                  className="toolbar-btn px-1 text-[11px] font-mono font-medium text-sky-800 hover:text-sky-950 dark:text-sky-100 dark:hover:text-white"
                   title="点击切换常用倍率 (1.5x–4.0x)，固定态下在放大区滚轮也可直接调节"
                 >
                   {store.zoom_factor.toFixed(1)}x
                 </button>
                 <button
                   onClick={() => store.stepZoomFactor(0.25)}
-                  className="toolbar-btn p-1 rounded-md text-sky-700 hover:bg-sky-200/70 dark:text-sky-200 dark:hover:bg-sky-500/25"
+                  className="toolbar-btn p-1 rounded-md text-sky-700 hover:bg-sky-200/70 dark:text-sky-100 dark:hover:bg-sky-400/20"
                   title={`增大放大倍率 (${hk("zoom_in", "Ctrl+Shift+=")})`}
                 >
                   <Plus className="w-3 h-3" />
@@ -577,7 +579,7 @@ export const ToolbarApp: React.FC = () => {
                       store.lens_shape === "rounded_rect" ? "circle" : "rounded_rect"
                     )
                   }
-                  className="toolbar-btn flex items-center gap-1 px-1 py-0.5 rounded-md text-[10px] font-medium text-sky-800 hover:bg-sky-200/70 dark:text-sky-200 dark:hover:bg-sky-500/25 border-l border-sky-300/70 dark:border-sky-400/25 ml-0.5 pl-1.5"
+                  className="toolbar-btn flex items-center gap-1 px-1 py-0.5 rounded-md text-[10px] font-medium text-sky-800 hover:bg-sky-200/70 dark:text-sky-100 dark:hover:bg-sky-400/20 border-l border-sky-300/70 dark:border-sky-400/25 ml-0.5 pl-1.5"
                   title="切换放大视窗形状（圆角矩形支持自由宽高，圆形支持等比缩放）"
                 >
                   {store.lens_shape === "rounded_rect" ? (
@@ -596,8 +598,8 @@ export const ToolbarApp: React.FC = () => {
                   onClick={() => store.setZoomLocked(!store.zoom_locked)}
                   className={`toolbar-btn flex items-center gap-0.5 px-1 py-0.5 rounded-md text-[10px] font-medium border-l border-sky-300/70 dark:border-sky-400/25 ml-0.5 pl-1.5 ${
                     store.zoom_locked
-                      ? "bg-sky-200/75 text-sky-800 dark:bg-sky-500/30 dark:text-sky-100"
-                      : "bg-teal-100 text-teal-700 dark:bg-teal-500/25 dark:text-teal-200"
+                      ? "bg-sky-200/75 text-sky-800 dark:bg-sky-500/30 dark:text-sky-50"
+                      : "bg-teal-100 text-teal-700 dark:bg-teal-500/30 dark:text-teal-100"
                   }`}
                   title={
                     store.zoom_locked
@@ -625,8 +627,8 @@ export const ToolbarApp: React.FC = () => {
                   }
                   className={`toolbar-btn flex items-center gap-0.5 px-1 py-0.5 rounded-md text-[10px] font-medium border-l border-sky-300/70 dark:border-sky-400/25 ml-0.5 pl-1.5 ${
                     store.zoom_capture_mode === "live_dxgi"
-                      ? "bg-sky-200/75 text-sky-800 dark:bg-sky-500/30 dark:text-sky-100"
-                      : "bg-violet-100 text-violet-700 dark:bg-violet-500/25 dark:text-violet-200"
+                      ? "bg-sky-200/75 text-sky-800 dark:bg-sky-500/30 dark:text-sky-50"
+                      : "bg-violet-100 text-violet-700 dark:bg-violet-500/35 dark:text-violet-100"
                   }`}
                   title={
                     store.zoom_capture_mode === "live_dxgi"
@@ -649,7 +651,7 @@ export const ToolbarApp: React.FC = () => {
                 {!store.freeze_enabled && store.zoom_capture_mode === "obs_snapshot" && (
                   <button
                     onClick={() => store.refreshZoomSnapshot()}
-                    className="toolbar-btn p-1 rounded-md text-violet-700 hover:bg-violet-200/70 dark:text-violet-200 dark:hover:bg-violet-500/25"
+                    className="toolbar-btn p-1 rounded-md text-violet-700 hover:bg-violet-200/70 dark:text-violet-100 dark:hover:bg-violet-400/25"
                     title={`刷新放大底图 (${hk("refresh_zoom_snapshot", "Ctrl+Shift+R")})`}
                   >
                     <RefreshCw className="w-3 h-3" />

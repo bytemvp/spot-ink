@@ -36,7 +36,7 @@ const HOTKEY_FIELDS: { action: string; desc: string }[] = [
 ];
 
 const FIXED_INTERACTIONS = [
-  { keys: "1 ~ 7（绘制态）", desc: "快速切换：1画笔 2荧光笔 3直线 4箭头 5矩形 6圆形 7橡皮擦" },
+  { keys: "1 ~ 9（绘制态）", desc: "快速切换：1画笔 2荧光笔 3直线 4箭头 5矩形 6圆形 7橡皮擦 8激光笔 9序号气泡" },
   { keys: "Ctrl + Z / Ctrl + Y", desc: "绘制态内撤销 / 重做" },
   { keys: "Ctrl / Alt + 鼠标滚轮", desc: "固定放大视窗内直接滚轮调倍率；Ctrl 调倍率/半径/线宽；Alt+滚轮调放大视窗大小" },
   { keys: "绘制拖拽中右键", desc: "取消当前正在绘制的一笔草稿或视窗拖拽（不退出标注，防误触）" },

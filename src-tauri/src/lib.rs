@@ -6,7 +6,8 @@ mod state;
 use crate::config::settings::{config_dir, open_folder_in_file_manager, screenshot_output_dir};
 #[cfg(target_os = "windows")]
 use crate::engine::windows::{
-    apply_toolbar_no_activate, apply_window_titlebar_theme, set_window_exclude_from_capture,
+    apply_native_window_icon, apply_toolbar_no_activate, apply_window_titlebar_theme,
+    set_window_exclude_from_capture,
 };
 use crate::state::{
     EngineCommand, LensShape, LiveShareMode, MonitorInfo, RegionAspectPreset, SharedAppState,
@@ -43,6 +44,7 @@ fn apply_toolbar_native_setup(win: &WebviewWindow, shared: &Arc<SharedAppState>,
         if let Ok(hwnd) = win.hwnd() {
             let raw = HWND(hwnd.0 as *mut _);
             shared.set_toolbar_hwnd(hwnd.0 as isize);
+            apply_native_window_icon(raw);
             apply_toolbar_no_activate(raw);
             set_window_exclude_from_capture(raw, exclude);
         }
@@ -79,6 +81,7 @@ fn apply_settings_native_theme(win: &WebviewWindow, is_dark: bool) {
 fn register_settings_hwnd(win: &WebviewWindow, shared: &Arc<SharedAppState>) {
     if let Ok(hwnd) = win.hwnd() {
         shared.set_settings_hwnd(hwnd.0 as isize);
+        apply_native_window_icon(HWND(hwnd.0 as *mut _));
     }
 }
 
@@ -138,7 +141,7 @@ fn set_hide_toolbar_from_capture(
     }
     state.ui.write().hide_toolbar_from_capture = exclude;
     state.config.write().hide_toolbar_from_capture = exclude;
-    let _ = state.config.read().save();
+    state.schedule_config_save();
     let snapshot = state.ui.read().clone();
     let _ = app.emit("state-changed", snapshot);
 }
@@ -147,7 +150,7 @@ fn set_hide_toolbar_from_capture(
 fn set_toolbar_collapsed(app: AppHandle, state: State<'_, Arc<SharedAppState>>, collapsed: bool) {
     state.ui.write().toolbar_collapsed = collapsed;
     state.config.write().toolbar_collapsed = collapsed;
-    let _ = state.config.read().save();
+    state.schedule_config_save();
     let snapshot = state.ui.read().clone();
     let _ = app.emit("state-changed", snapshot);
 }
@@ -165,7 +168,7 @@ fn set_toolbar_orientation(
     };
     state.ui.write().orientation = next.clone();
     state.config.write().orientation = next;
-    let _ = state.config.read().save();
+    state.schedule_config_save();
     let snapshot = state.ui.read().clone();
     let _ = app.emit("state-changed", snapshot);
 }
@@ -180,7 +183,7 @@ fn set_theme(app: AppHandle, state: State<'_, Arc<SharedAppState>>, theme: Strin
     let is_dark = next != "light";
     state.ui.write().theme = next.clone();
     state.config.write().theme = next;
-    let _ = state.config.read().save();
+    state.schedule_config_save();
     if let Some(win) = app.get_webview_window("settings") {
         apply_settings_native_theme(&win, is_dark);
     }
@@ -565,7 +568,7 @@ fn apply_reset_toolbar_position(app: &AppHandle, shared: &Arc<SharedAppState>) {
         let _ = win.show();
         shared.ui.write().toolbar_visible = true;
         shared.config.write().toolbar_position = Some((x, y));
-        let _ = shared.config.read().save();
+        shared.schedule_config_save();
         let snapshot = shared.ui.read().clone();
         let _ = app.emit("state-changed", snapshot);
     }
@@ -646,7 +649,16 @@ fn setup_tray(app: &AppHandle, shared: Arc<SharedAppState>) -> tauri::Result<()>
         ],
     )?;
 
+    #[cfg(not(target_os = "windows"))]
     let icon = app.default_window_icon().cloned();
+    #[cfg(target_os = "windows")]
+    let native_tray_icon = engine::windows::build_native_windows_tray_icon();
+    #[cfg(target_os = "windows")]
+    let icon = if native_tray_icon.is_none() {
+        app.default_window_icon().cloned()
+    } else {
+        None
+    };
     let shared_for_click = shared.clone();
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
@@ -723,7 +735,7 @@ fn setup_tray(app: &AppHandle, shared: Arc<SharedAppState>) -> tauri::Result<()>
                 }
             }
             "quit" => {
-                let _ = shared.config.read().save();
+                shared.flush_config_sync();
                 shared.send_cmd(EngineCommand::Shutdown);
                 app.exit(0);
             }
@@ -733,7 +745,15 @@ fn setup_tray(app: &AppHandle, shared: Arc<SharedAppState>) -> tauri::Result<()>
     if let Some(ic) = icon {
         builder = builder.icon(ic);
     }
-    builder.build(app)?;
+    let tray = builder.build(app)?;
+    #[cfg(target_os = "windows")]
+    if let Some(native_icon) = native_tray_icon {
+        let _ = tray.with_inner_tray_icon(move |inner| {
+            let _ = inner.set_icon(Some(native_icon));
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = tray;
     Ok(())
 }
 
@@ -849,17 +869,11 @@ pub fn run() {
                 }
 
                 let shared_move = shared_for_setup.clone();
-                let last_save = std::sync::Mutex::new(std::time::Instant::now());
                 toolbar.on_window_event(move |event| {
                     if let WindowEvent::Moved(pos) = event {
                         if pos.x > -10000 && pos.y > -10000 && !shared_move.is_pos_save_suppressed() {
                             shared_move.config.write().toolbar_position = Some((pos.x, pos.y));
-                            if let Ok(mut guard) = last_save.lock() {
-                                if guard.elapsed() >= std::time::Duration::from_millis(350) {
-                                    *guard = std::time::Instant::now();
-                                    let _ = shared_move.config.read().save();
-                                }
-                            }
+                            shared_move.schedule_config_save();
                         }
                     }
                 });
@@ -883,7 +897,7 @@ pub fn run() {
         })
         .on_window_event(move |_window, event| {
             if let WindowEvent::Destroyed = event {
-                let _ = shared_for_exit.config.read().save();
+                shared_for_exit.flush_config_sync();
             }
         })
         .run(tauri::generate_context!())

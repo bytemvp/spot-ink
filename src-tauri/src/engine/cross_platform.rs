@@ -140,28 +140,30 @@ impl CrossPlatformRuntime {
     }
 
     fn persist_config(&self) {
-        let mut cfg = self.shared.config.write();
-        cfg.color_hex = self.color_hex.clone();
-        cfg.stroke_width = self.stroke_width;
-        cfg.highlighter_width = self.highlighter_width;
-        cfg.palette = self.palette.clone();
-        cfg.auto_clear_on_click_through = self.auto_clear_on_click_through;
-        cfg.preferred_monitor_name = self.monitors.get(self.active_monitor_id).map(|m| m.name.clone());
-        cfg.zoom_capture_mode = self.effects.zoom_capture_mode;
-        cfg.zoom_factor = self.effects.target_zoom_factor;
-        cfg.lens_size = self.effects.lens_size;
-        cfg.lens_width = self.effects.lens_width;
-        cfg.lens_height = self.effects.lens_height;
-        cfg.lens_shape = self.effects.lens_shape;
-        cfg.spotlight_shape = self.effects.spotlight_shape;
-        cfg.spotlight_radius = self.effects.spotlight_radius;
-        cfg.spotlight_opacity = self.effects.spotlight_opacity;
-        cfg.spotlight_feather = self.effects.spotlight_feather;
-        cfg.region_aspect = self.region_aspect;
-        cfg.last_region_rect = Some(self.region_rect);
-        cfg.launch_at_startup = self.launch_at_startup;
-        cfg.hotkeys = self.hotkeys.clone();
-        let _ = cfg.save();
+        {
+            let mut cfg = self.shared.config.write();
+            cfg.color_hex = self.color_hex.clone();
+            cfg.stroke_width = self.stroke_width;
+            cfg.highlighter_width = self.highlighter_width;
+            cfg.palette = self.palette.clone();
+            cfg.auto_clear_on_click_through = self.auto_clear_on_click_through;
+            cfg.preferred_monitor_name = self.monitors.get(self.active_monitor_id).map(|m| m.name.clone());
+            cfg.zoom_capture_mode = self.effects.zoom_capture_mode;
+            cfg.zoom_factor = self.effects.target_zoom_factor;
+            cfg.lens_size = self.effects.lens_size;
+            cfg.lens_width = self.effects.lens_width;
+            cfg.lens_height = self.effects.lens_height;
+            cfg.lens_shape = self.effects.lens_shape;
+            cfg.spotlight_shape = self.effects.spotlight_shape;
+            cfg.spotlight_radius = self.effects.spotlight_radius;
+            cfg.spotlight_opacity = self.effects.spotlight_opacity;
+            cfg.spotlight_feather = self.effects.spotlight_feather;
+            cfg.region_aspect = self.region_aspect;
+            cfg.last_region_rect = Some(self.region_rect);
+            cfg.launch_at_startup = self.launch_at_startup;
+            cfg.hotkeys = self.hotkeys.clone();
+        }
+        self.shared.schedule_config_save();
     }
 
     fn sync_ui(&self) {
@@ -479,7 +481,6 @@ impl CrossPlatformRuntime {
             EngineCommand::ResetAllConfig => {
                 let _ = apply_launch_at_startup(false);
                 let cfg = AppConfig::default();
-                let _ = cfg.save();
                 self.color_hex = cfg.color_hex.clone();
                 self.stroke_width = cfg.stroke_width;
                 self.highlighter_width = cfg.highlighter_width;
@@ -501,15 +502,18 @@ impl CrossPlatformRuntime {
                 self.launch_at_startup = false;
                 self.hotkeys = cfg.hotkeys.clone();
                 self.hotkey_error = None;
-                let mut ui = self.shared.ui.write();
-                ui.theme = cfg.theme;
-                ui.orientation = cfg.orientation;
-                ui.toolbar_collapsed = cfg.toolbar_collapsed;
-                ui.hide_toolbar_from_capture = cfg.hide_toolbar_from_capture;
+                {
+                    let mut ui = self.shared.ui.write();
+                    ui.theme = cfg.theme;
+                    ui.orientation = cfg.orientation;
+                    ui.toolbar_collapsed = cfg.toolbar_collapsed;
+                    ui.hide_toolbar_from_capture = cfg.hide_toolbar_from_capture;
+                }
                 *self.shared.config.write() = AppConfig {
                     last_region_rect: Some(self.region_rect),
                     ..AppConfig::default()
                 };
+                self.shared.schedule_config_save();
             }
             EngineCommand::PrepareForSettings => {
                 self.drawing_mode = false;
@@ -517,6 +521,7 @@ impl CrossPlatformRuntime {
             }
             EngineCommand::Shutdown => {
                 self.persist_config();
+                self.shared.flush_config_sync();
                 self.quit_requested = true;
             }
         }

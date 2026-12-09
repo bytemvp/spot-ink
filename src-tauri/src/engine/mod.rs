@@ -54,8 +54,8 @@ use super::hotkey::{
     validate_hotkey_change, HK_CLEAR, HK_ESC, HK_REDO, HK_REFRESH_ZOOM_SNAPSHOT, HK_SCREENSHOT,
     HK_SPOTLIGHT_BOX, HK_TOGGLE_DRAW, HK_TOGGLE_FREEZE, HK_TOGGLE_LIVE_OUTPUT,
     HK_TOGGLE_LOCAL_ZOOM, HK_TOGGLE_SPOTLIGHT, HK_TOGGLE_TOOLBAR, HK_TOGGLE_ZOOM_LOCK, HK_TOOL_1,
-    HK_TOOL_2, HK_TOOL_3, HK_TOOL_4, HK_TOOL_5, HK_TOOL_6, HK_TOOL_7, HK_UNDO, HK_ZOOM_IN,
-    HK_ZOOM_OUT,
+    HK_TOOL_2, HK_TOOL_3, HK_TOOL_4, HK_TOOL_5, HK_TOOL_6, HK_TOOL_7, HK_TOOL_8, HK_TOOL_9,
+    HK_UNDO, HK_ZOOM_IN, HK_ZOOM_OUT,
 };
 use super::lens_frame::{cursor_for_lens_zone, LensInteractionWindow};
 use super::live_output::LiveOutputWindow;
@@ -69,7 +69,7 @@ use super::window_capture::{
     enumerate_bindable_windows, get_window_bounds, AsyncWindowCapturer,
 };
 use super::windows::{
-    enforce_z_order, is_cursor_over_hwnd, set_overlay_click_through,
+    enforce_z_order, is_cursor_over_hwnd, load_native_app_icon, set_overlay_click_through,
     set_window_exclude_from_capture,
 };
 use crate::config::settings::{
@@ -96,13 +96,13 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadCursorW, PeekMessageW, PostQuitMessage,
-    RegisterClassExW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    CREATESTRUCTW, GWLP_USERDATA, HCURSOR, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
-    IDC_CROSS, MA_NOACTIVATE, MSG, MSGFLT_ALLOW, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOWNOACTIVATE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUIT,
-    WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, IsWindow, LoadCursorW, PeekMessageW,
+    PostQuitMessage, RegisterClassExW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, CREATESTRUCTW, GWLP_USERDATA, HCURSOR, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST,
+    IDC_ARROW, IDC_CROSS, MA_NOACTIVATE, MSG, MSGFLT_ALLOW, PM_REMOVE, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -160,6 +160,7 @@ struct EngineRuntime {
     bound_window_hwnd: isize,
     bound_window_title: String,
     last_bound_window_bounds: Option<RegionRect>,
+    wgc_window_fallback_hwnd: isize,
     window_capturer: AsyncWindowCapturer,
     available_windows: Vec<BindableWindowInfo>,
     last_screenshot_path: Option<String>,
@@ -276,7 +277,7 @@ impl EngineRuntime {
             cfg.launch_at_startup = self.launch_at_startup;
             cfg.hotkeys = self.hotkeys.clone();
         }
-        let _ = self.shared.config.read().save();
+        self.shared.schedule_config_save();
     }
 
     fn ensure_toolbar_on_top(&self) {
@@ -390,6 +391,7 @@ impl EngineRuntime {
 
     fn needs_vsync_loop(&self) -> bool {
         self.effects.needs_follow_loop()
+            || self.annotations.has_active_laser()
             || self.wants_dxgi_desktop_stream()
             || self.live_share_mode != LiveShareMode::Off
             || self.render_pending
@@ -499,6 +501,7 @@ impl EngineRuntime {
             if self.live_share_mode != LiveShareMode::Window {
                 self.window_capturer.release();
                 if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.release_window_capturer();
                     renderer.release_window_bitmap();
                 }
             }
@@ -656,6 +659,7 @@ impl EngineRuntime {
                 self.live_output = None;
                 if let Ok(new_renderer) = OverlayRenderer::new(self.hwnd, &mon) {
                     self.renderer = Some(new_renderer);
+                    self.wgc_window_fallback_hwnd = 0;
                     self.sync_capture_pipeline(true);
                     if let Some(r) = self.renderer.as_mut() {
                         let _ = r.render(
@@ -900,18 +904,36 @@ impl EngineRuntime {
             self.bound_window_hwnd = 0;
             self.bound_window_title.clear();
             self.last_bound_window_bounds = None;
+            self.wgc_window_fallback_hwnd = 0;
             self.sync_window_capturer_target();
         }
     }
 
-    fn sync_window_capturer_target(&self) {
-        let target = if self.live_share_mode == LiveShareMode::Window && !self.effects.freeze_enabled
-        {
-            self.bound_window_hwnd
+    fn sync_window_capturer_target(&mut self) {
+        let active = self.live_share_mode == LiveShareMode::Window
+            && !self.effects.freeze_enabled
+            && self.bound_window_hwnd != 0;
+        if active {
+            let allow_wgc = self.wgc_window_fallback_hwnd != self.bound_window_hwnd;
+            let wgc_ok = allow_wgc
+                && self
+                    .renderer
+                    .as_mut()
+                    .is_some_and(|r| r.ensure_window_capturer(self.bound_window_hwnd));
+            if wgc_ok {
+                self.window_capturer.set_target(0);
+            } else {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.release_window_capturer();
+                }
+                self.window_capturer.set_target(self.bound_window_hwnd);
+            }
         } else {
-            0
-        };
-        self.window_capturer.set_target(target);
+            if let Some(renderer) = self.renderer.as_mut() {
+                renderer.release_window_capturer();
+            }
+            self.window_capturer.set_target(0);
+        }
     }
 
     fn ensure_live_output_window(&mut self) -> bool {
@@ -943,6 +965,35 @@ impl EngineRuntime {
         if self.bound_window_hwnd == 0 {
             return false;
         }
+        let hwnd = HWND(self.bound_window_hwnd as *mut _);
+        let has_wgc = self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.has_wgc_window_capturer(self.bound_window_hwnd));
+        if has_wgc {
+            let poll = self
+                .renderer
+                .as_mut()
+                .map(|r| r.poll_window_frame(0))
+                .unwrap_or(DxgiPollResult::Unavailable);
+            let next_bounds = get_window_bounds(hwnd);
+            let bounds_changed = next_bounds != self.last_bound_window_bounds && next_bounds.is_some();
+            if let Some(bounds) = next_bounds {
+                self.last_bound_window_bounds = Some(bounds);
+            }
+            match poll {
+                DxgiPollResult::Updated => return true,
+                DxgiPollResult::NoChange => return bounds_changed,
+                DxgiPollResult::Unavailable => {
+                    if unsafe { IsWindow(hwnd).as_bool() } {
+                        self.wgc_window_fallback_hwnd = self.bound_window_hwnd;
+                        self.window_capturer.set_target(self.bound_window_hwnd);
+                    }
+                    return false;
+                }
+            }
+        }
+
         let Some(frame) = self.window_capturer.take_latest_frame(self.bound_window_hwnd) else {
             return false;
         };
@@ -964,6 +1015,10 @@ impl EngineRuntime {
 
         if mode != LiveShareMode::Window {
             self.last_bound_window_bounds = None;
+            self.wgc_window_fallback_hwnd = 0;
+            if let Some(renderer) = self.renderer.as_mut() {
+                renderer.release_window_capturer();
+            }
         }
 
         if mode == LiveShareMode::Window {
@@ -999,13 +1054,28 @@ impl EngineRuntime {
             }
             self.window_capturer.release();
             if let Some(renderer) = self.renderer.as_mut() {
+                renderer.release_window_capturer();
                 renderer.release_window_bitmap();
             }
             self.live_output_dirty = false;
         } else {
             self.dxgi_fallback_active = false;
+            if mode == LiveShareMode::Window {
+                self.wgc_window_fallback_hwnd = 0;
+            }
             self.sync_window_capturer_target();
             if mode == LiveShareMode::Window {
+                if self
+                    .renderer
+                    .as_ref()
+                    .is_some_and(|r| r.has_wgc_window_capturer(self.bound_window_hwnd))
+                {
+                    if let Some(renderer) = self.renderer.as_mut() {
+                        let _ = renderer.poll_window_frame(50);
+                    }
+                    self.last_bound_window_bounds =
+                        get_window_bounds(HWND(self.bound_window_hwnd as *mut _));
+                }
                 let _ = self.drain_captured_window_frame();
             }
             if self.ensure_live_output_window() {
@@ -1383,6 +1453,7 @@ impl EngineRuntime {
                 EngineCommand::BindWindow(hwnd_raw) => {
                     self.bound_window_hwnd = hwnd_raw;
                     self.last_bound_window_bounds = None;
+                    self.wgc_window_fallback_hwnd = 0;
                     if let Some(out) = self.live_output.as_mut() {
                         out.reset_source_size_tracking();
                     }
@@ -1397,6 +1468,17 @@ impl EngineRuntime {
                         self.set_live_share_mode(LiveShareMode::Window);
                     } else {
                         self.sync_window_capturer_target();
+                        if self
+                            .renderer
+                            .as_ref()
+                            .is_some_and(|r| r.has_wgc_window_capturer(self.bound_window_hwnd))
+                        {
+                            if let Some(renderer) = self.renderer.as_mut() {
+                                let _ = renderer.poll_window_frame(50);
+                            }
+                            self.last_bound_window_bounds =
+                                get_window_bounds(HWND(self.bound_window_hwnd as *mut _));
+                        }
                         let _ = self.drain_captured_window_frame();
                         self.live_output_dirty = true;
                         self.render_live_output_now();
@@ -1500,6 +1582,8 @@ impl EngineRuntime {
                     self.sync_ui();
                 }
                 EngineCommand::Shutdown => {
+                    self.persist_config();
+                    self.shared.flush_config_sync();
                     self.quit_requested = true;
                     unsafe {
                         let _ = DestroyWindow(self.hwnd);
@@ -1627,6 +1711,8 @@ impl EngineRuntime {
             HK_TOOL_5 => self.set_tool(ToolKind::Rect),
             HK_TOOL_6 => self.set_tool(ToolKind::Ellipse),
             HK_TOOL_7 => self.set_tool(ToolKind::Eraser),
+            HK_TOOL_8 => self.set_tool(ToolKind::Laser),
+            HK_TOOL_9 => self.set_tool(ToolKind::Number),
             _ => {}
         }
     }
@@ -1754,6 +1840,12 @@ impl EngineRuntime {
         }
 
         let color = parse_hex_color(&self.color_hex);
+        if self.active_tool == ToolKind::Laser {
+            let effective_width = (self.stroke_width / zoom_div).max(2.0);
+            self.annotations.begin_laser(pt, color, effective_width);
+            self.render_now();
+            return;
+        }
         let base_width = if self.active_tool == ToolKind::Highlighter {
             self.highlighter_width
         } else {
@@ -1827,6 +1919,13 @@ impl EngineRuntime {
             return;
         }
 
+        if self.active_tool == ToolKind::Laser {
+            if self.annotations.update_laser(pt, w, h) {
+                self.render_throttled();
+            }
+            return;
+        }
+
         let shift_held = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
         if self.annotations.update_stroke(pt, shift_held, w, h) {
             self.render_throttled();
@@ -1877,6 +1976,12 @@ impl EngineRuntime {
             return;
         }
 
+        if self.active_tool == ToolKind::Laser {
+            self.annotations.end_laser();
+            self.render_now();
+            return;
+        }
+
         if self.active_tool != ToolKind::Eraser {
             let mon = self.current_monitor();
             self.annotations
@@ -1913,6 +2018,7 @@ impl EngineRuntime {
                 let _ = ReleaseCapture();
             }
             self.annotations.cancel_draft();
+            self.annotations.end_laser();
             self.render_now();
         }
     }
@@ -2079,7 +2185,10 @@ impl EngineRuntime {
             self.d2d_draw_cursor_px = next_cursor;
         }
 
+        let laser_dirty = self.annotations.tick_laser(dt_secs);
+
         let overlay_needs_render = self.render_pending
+            || laser_dirty
             || anim_step.dirty
             || anim_step.zoom_closed
             || cursor_changed
@@ -2125,6 +2234,8 @@ pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(overlay_wnd_proc),
                 hInstance: hinstance.into(),
+                hIcon: load_native_app_icon(false).unwrap_or_default(),
+                hIconSm: load_native_app_icon(true).unwrap_or_default(),
                 lpszClassName: class_name,
                 ..Default::default()
             };
@@ -2201,6 +2312,7 @@ pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
                 bound_window_hwnd: 0,
                 bound_window_title: String::new(),
                 last_bound_window_bounds: None,
+                wgc_window_fallback_hwnd: 0,
                 window_capturer: AsyncWindowCapturer::new(),
                 available_windows: enumerate_bindable_windows(),
                 last_screenshot_path: None,

@@ -146,6 +146,16 @@ extern "C" {
         w: i32,
         h: i32,
     );
+    pub fn spotink_x11_live_output_adapt_size(
+        ctx: *mut c_void,
+        w: u32,
+        h: u32,
+        work_x: i32,
+        work_y: i32,
+        work_w: i32,
+        work_h: i32,
+    );
+    pub fn spotink_x11_live_output_ensure_unminimized_at_bottom(ctx: *mut c_void);
     pub fn spotink_x11_live_output_destroy(ctx: *mut c_void);
 
     pub fn spotink_x11_ungrab_all_hotkeys(ctx: *mut c_void);

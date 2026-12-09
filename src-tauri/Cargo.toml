@@ -1,6 +1,6 @@
 [package]
 name = "spotink"
-version = "0.3.2"
+version = "0.3.3"
 description = "Lightweight cross-platform screen annotation, GPU zoom, and live-streaming overlay"
 authors = ["bytemvp"]
 edition = "2021"
@@ -25,6 +25,7 @@ cc = "1"
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+tray-icon = "0.27"
 windows = { version = "0.58", features = [
     "Foundation_Numerics",
     "Graphics_Capture",
