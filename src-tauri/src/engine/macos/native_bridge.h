@@ -74,7 +74,7 @@ void *spotink_mac_overlay_create(
     SpotInkMouseCb cb,
     void *ctx
 );
-void *spotink_mac_overlay_ns_view(void *handle);
+void *spotink_mac_overlay_metal_layer(void *handle);
 void spotink_mac_overlay_set_frame(
     void *handle,
     int32_t x_px,
@@ -127,7 +127,7 @@ void *spotink_mac_live_output_create(
     SpotInkLiveOutputClosedCb cb,
     void *ctx
 );
-void *spotink_mac_live_output_ns_view(void *handle);
+void *spotink_mac_live_output_metal_layer(void *handle);
 void spotink_mac_live_output_get_size_px(
     void *handle,
     uint32_t *out_w,

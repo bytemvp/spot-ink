@@ -33,12 +33,8 @@ mod runtime {
         RegionAspectPreset, RegionRect, SharedAppState, ToolKind, ZoomCaptureMode, ZoomMode,
     };
     use parking_lot::{Mutex, RwLock};
-    use raw_window_handle::{
-        AppKitDisplayHandle, AppKitWindowHandle, RawDisplayHandle, RawWindowHandle,
-    };
     use std::collections::BTreeMap;
     use std::os::raw::c_void;
-    use std::ptr::NonNull;
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -361,18 +357,17 @@ mod runtime {
         }
     }
 
-    unsafe fn create_wgpu_surface_for_ns_view(
+    unsafe fn create_wgpu_surface_for_metal_layer(
         compositor: &GpuCompositor,
-        ns_view_ptr: *mut c_void,
+        metal_layer_ptr: *mut c_void,
         width: u32,
         height: u32,
         transparent: bool,
     ) -> Result<CompositorSurface, String> {
-        let nn = NonNull::new(ns_view_ptr).ok_or_else(|| "null NSView pointer".to_string())?;
-        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: RawDisplayHandle::AppKit(AppKitDisplayHandle::new()),
-            raw_window_handle: RawWindowHandle::AppKit(AppKitWindowHandle::new(nn)),
-        };
+        if metal_layer_ptr.is_null() {
+            return Err("null CAMetalLayer pointer".to_string());
+        }
+        let target = wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(metal_layer_ptr);
         compositor.create_surface(target, width, height, transparent)
     }
 
@@ -912,18 +907,19 @@ mod runtime {
                 self.live_output_handle = handle;
                 self.live_last_source_size = Some((src_w, src_h));
                 self.live_last_adapt_at = Some(Instant::now());
-                let ns_view = unsafe { spotink_mac_live_output_ns_view(handle) };
+                let metal_layer = unsafe { spotink_mac_live_output_metal_layer(handle) };
                 if let Some(comp) = self.compositor.as_ref() {
-                    if let Ok(surf) = unsafe {
-                        create_wgpu_surface_for_ns_view(
+                    match unsafe {
+                        create_wgpu_surface_for_metal_layer(
                             comp,
-                            ns_view,
+                            metal_layer,
                             out_w as u32,
                             out_h as u32,
                             false,
                         )
                     } {
-                        self.live_output_surface = Some(surf);
+                        Ok(surf) => self.live_output_surface = Some(surf),
+                        Err(err) => eprintln!("[SpotInk macOS] live output surface failed: {}", err),
                     }
                 }
             }
@@ -2072,16 +2068,23 @@ mod runtime {
                     )
                 };
                 let overlay_surface = if !overlay_handle.is_null() {
-                    let ns_view = unsafe { spotink_mac_overlay_ns_view(overlay_handle) };
-                    compositor.as_ref().and_then(|c| unsafe {
-                        create_wgpu_surface_for_ns_view(
-                            c,
-                            ns_view,
-                            initial_mon.width as u32,
-                            initial_mon.height as u32,
-                            true,
-                        )
-                        .ok()
+                    let metal_layer = unsafe { spotink_mac_overlay_metal_layer(overlay_handle) };
+                    compositor.as_ref().and_then(|c| {
+                        match unsafe {
+                            create_wgpu_surface_for_metal_layer(
+                                c,
+                                metal_layer,
+                                initial_mon.width.max(1) as u32,
+                                initial_mon.height.max(1) as u32,
+                                true,
+                            )
+                        } {
+                            Ok(surf) => Some(surf),
+                            Err(err) => {
+                                eprintln!("[SpotInk macOS] overlay surface failed: {}", err);
+                                None
+                            }
+                        }
                     })
                 } else {
                     None

@@ -96,7 +96,29 @@ extern "C" {
     ) -> u64;
     pub fn spotink_x11_overlay_set_geometry(ctx: *mut c_void, x: i32, y: i32, w: i32, h: i32);
     pub fn spotink_x11_overlay_set_click_through(ctx: *mut c_void, click_through: u8);
+    pub fn spotink_x11_overlay_set_click_through_with_hole(
+        ctx: *mut c_void,
+        click_through: u8,
+        hole_x: i32,
+        hole_y: i32,
+        hole_w: i32,
+        hole_h: i32,
+    );
     pub fn spotink_x11_overlay_set_visible(ctx: *mut c_void, visible: u8);
+    pub fn spotink_x11_has_compositor(ctx: *mut c_void) -> u8;
+    pub fn spotink_x11_overlay_present_bgra(
+        ctx: *mut c_void,
+        bgra: *const u8,
+        w: u32,
+        h: u32,
+    ) -> u8;
+    pub fn spotink_x11_live_output_present_bgra(
+        ctx: *mut c_void,
+        bgra: *const u8,
+        w: u32,
+        h: u32,
+    ) -> u8;
+    pub fn spotink_x11_raise_self_ui_windows(ctx: *mut c_void);
 
     pub fn spotink_x11_region_create(
         ctx: *mut c_void,

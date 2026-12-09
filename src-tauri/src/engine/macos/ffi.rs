@@ -98,7 +98,7 @@ extern "C" {
         cb: SpotInkMouseCb,
         ctx: *mut c_void,
     ) -> *mut c_void;
-    pub fn spotink_mac_overlay_ns_view(handle: *mut c_void) -> *mut c_void;
+    pub fn spotink_mac_overlay_metal_layer(handle: *mut c_void) -> *mut c_void;
     pub fn spotink_mac_overlay_set_frame(
         handle: *mut c_void,
         x_px: i32,
@@ -149,7 +149,7 @@ extern "C" {
         cb: SpotInkLiveOutputClosedCb,
         ctx: *mut c_void,
     ) -> *mut c_void;
-    pub fn spotink_mac_live_output_ns_view(handle: *mut c_void) -> *mut c_void;
+    pub fn spotink_mac_live_output_metal_layer(handle: *mut c_void) -> *mut c_void;
     pub fn spotink_mac_live_output_get_size_px(
         handle: *mut c_void,
         out_w: *mut u32,

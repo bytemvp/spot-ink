@@ -32,8 +32,9 @@ fn discover_monitors(app: &AppHandle) -> Vec<MonitorInfo> {
             let size = mon.size();
             let name = mon
                 .name()
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("Monitor {}", id + 1));
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+                .unwrap_or_else(|| format!("Display {}", id + 1));
             let is_primary = primary_name
                 .as_ref()
                 .map(|p| p == &name)

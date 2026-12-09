@@ -3,6 +3,16 @@
 All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
 所有对 **SpotInk · 划重点** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
 
+## [v0.3.5] - 2026-12-09
+
+### Added / 新增
+- **Native Linux Wayland Overlay Engine / 原生 Linux Wayland 叠加层引擎**: Added a pure-Rust Wayland overlay engine (`wayland-client` / `wayland-protocols` / `wayland-protocols-wlr`) supporting `zwlr-layer-shell-v1` + `zwlr-screencopy-v1` on KDE Plasma, Hyprland, and Sway, fullscreen transparent `xdg_toplevel` + XDG Desktop Portal (`gdbus`) screenshot fallback on GNOME Wayland, and real `wl_output` monitor discovery. / 新增纯 Rust 原生 Wayland 叠加层引擎：KDE/Hyprland/Sway 支持 `zwlr-layer-shell-v1` 穿透叠加与 `zwlr-screencopy-v1` 零弹窗抓屏，GNOME Wayland 支持全屏透明 `xdg_toplevel` 画布与 XDG Desktop Portal 截屏，并补全基于 `wl_output` 的显示器识别。
+- **Shared 4-Layer CPU Software Compositor / 共享 4 层 CPU 软合成器**: Added `SoftwareCompositor` matching `composite.wgsl` (base/freeze/window, LocalLens magnifier, spotlight, and `tiny-skia` vector annotations) for Wayland `wl_shm` and X11 software fallback. / 新增与 `composite.wgsl` 对齐的 4 层软合成器 `SoftwareCompositor`，服务 Wayland `wl_shm` 与 X11 无硬件加速环境。
+
+### Fixed / 修复
+- **macOS Launch Crash & Metal Surface Safety / macOS 启动闪退与 Metal 表面线程安全修复**: Fixed `SpotInkOverlayView` and `SpotInkLiveMetalView` using AppKit `makeBackingLayer` / `wantsUpdateLayer` instead of UIKit `+layerClass`, switched `wgpu` surface creation to `SurfaceTargetUnsafe::CoreAnimationLayer` so background threads never touch `NSView`, guarded startup `SCShareableContent` calls with `CGPreflightScreenCaptureAccess()`, and enabled `macOSPrivateApi` for the transparent toolbar. / 修复 `NSView` 误用 UIKit `+layerClass` 导致的 `SIGABRT` 启动闪退，改为 AppKit `makeBackingLayer` 与线程安全的 `CoreAnimationLayer` 创建表面，为启动窗口枚举增加屏幕录制权限预检，并启用 `macOSPrivateApi` 支持透明工具条。
+- **Linux X11 & VMware Rendering Reliability / Linux X11 与 VMware 兼容性加固**: Fixed `GpuCompositor` adapter/transparent alpha checks (`new_for_surface`), added automatic `XPutImage` ARGB software fallback for VMware SVGA3D and non-Vulkan GPUs, added X11 compositor presence diagnostics, preserved floating toolbar Z-order & input cutouts while drawing, and prevented magnifier capture self-recursion. / 修复 `GpuCompositor` 适配器与透明表面检测问题，为 VMware SVGA3D 等无 Vulkan 环境增加 `XPutImage` ARGB 软渲染兜底，加入 X11 合成器缺失诊断、绘制态工具条挖空置顶及放大镜防自采掩码。
+
 ## [v0.3.4] - 2026-12-09
 
 ### Fixed / 修复

@@ -9,8 +9,8 @@ use crate::engine::effects::{
     NormRect,
 };
 use crate::engine::gpu_compositor::{
-    render_screenshot_cpu_fallback, save_and_copy_screenshot, CompositorSceneInput,
-    CompositorSurface, FramePixelFormat, GpuCompositor, GpuFrame,
+    save_and_copy_screenshot, CompositorSceneInput, CompositorSurface, FramePixelFormat,
+    GpuCompositor, GpuFrame, SoftwareCompositor,
 };
 use crate::engine::hotkey::{
     default_hotkey_map, parse_hotkey_combo, validate_hotkey_change, HotkeyModifiers,
@@ -206,6 +206,12 @@ struct X11EngineRuntime {
     cmd_rx: Receiver<EngineCommand>,
     x11_ctx: *mut c_void,
     compositor: Option<GpuCompositor>,
+    software_compositor: SoftwareCompositor,
+    use_software_overlay: bool,
+    use_software_live: bool,
+    platform_notice: Option<String>,
+    live_clean_bg: Option<GpuFrame>,
+    last_lens_rect_px: Option<(i32, i32, i32, i32)>,
     overlay_surface: Option<CompositorSurface>,
     live_output_surface: Option<CompositorSurface>,
     has_live_output: bool,
@@ -277,8 +283,63 @@ impl X11EngineRuntime {
 
     fn sync_overlay_click_through(&self) {
         let interactive = self.drawing_mode || self.effects.spotlight_selecting;
+        if interactive {
+            if let Some(tb) = self.app.get_webview_window("toolbar") {
+                if tb.is_visible().unwrap_or(true) {
+                    if let (Ok(pos), Ok(size)) = (tb.outer_position(), tb.outer_size()) {
+                        unsafe {
+                            spotink_x11_overlay_set_click_through_with_hole(
+                                self.x11_ctx,
+                                0,
+                                pos.x,
+                                pos.y,
+                                size.width as i32,
+                                size.height as i32,
+                            );
+                            spotink_x11_raise_self_ui_windows(self.x11_ctx);
+                        }
+                        return;
+                    }
+                }
+            }
+        }
         unsafe {
             spotink_x11_overlay_set_click_through(self.x11_ctx, u8::from(!interactive));
+        }
+    }
+
+    fn upload_live_frame_all(&mut self, frame: &GpuFrame) {
+        self.software_compositor.upload_live_frame(frame);
+        if let Some(c) = self.compositor.as_mut() {
+            c.upload_live_frame(frame);
+        }
+    }
+
+    fn set_frozen_frame_all(&mut self, frame: Option<&GpuFrame>) {
+        self.software_compositor.set_frozen_frame(frame);
+        if let Some(c) = self.compositor.as_mut() {
+            c.set_frozen_frame(frame);
+        }
+    }
+
+    fn set_snapshot_frame_all(&mut self, frame: Option<&GpuFrame>) {
+        self.software_compositor.set_snapshot_frame(frame);
+        if let Some(c) = self.compositor.as_mut() {
+            c.set_snapshot_frame(frame);
+        }
+    }
+
+    fn upload_window_frame_all(&mut self, frame: &GpuFrame) {
+        self.software_compositor.upload_window_frame(frame);
+        if let Some(c) = self.compositor.as_mut() {
+            c.upload_window_frame(frame);
+        }
+    }
+
+    fn clear_window_frame_all(&mut self) {
+        self.software_compositor.clear_window_frame();
+        if let Some(c) = self.compositor.as_mut() {
+            c.clear_window_frame();
         }
     }
 
@@ -359,7 +420,10 @@ impl X11EngineRuntime {
             ) != 0
         };
         if hide_overlay_briefly {
-            unsafe { spotink_x11_overlay_set_visible(self.x11_ctx, 1) };
+            unsafe {
+                spotink_x11_overlay_set_visible(self.x11_ctx, 1);
+                spotink_x11_raise_self_ui_windows(self.x11_ctx);
+            }
         }
 
         if !ok {
@@ -448,7 +512,7 @@ impl X11EngineRuntime {
             ui.hotkeys = self.hotkeys.clone();
             ui.hotkey_conflicts = self.hotkey_conflicts.clone();
             ui.hotkey_error = self.hotkey_error.clone();
-            ui.platform_notice = None;
+            ui.platform_notice = self.platform_notice.clone();
             ui.clone()
         };
         let _ = self.app.emit("state-changed", snapshot);
@@ -506,14 +570,20 @@ impl X11EngineRuntime {
                 }
                 self.effects.open_zoom((nx, ny));
                 if let Some(frame) = self.capture_monitor_frame(&mon, true) {
-                    if let Some(c) = self.compositor.as_mut() {
-                        if self.effects.zoom_capture_mode == ZoomCaptureMode::ObsSnapshot {
-                            c.set_snapshot_frame(Some(&frame));
-                        } else {
-                            c.upload_live_frame(&frame);
-                        }
+                    self.live_clean_bg = Some(frame.clone());
+                    if self.effects.zoom_capture_mode == ZoomCaptureMode::ObsSnapshot {
+                        self.set_snapshot_frame_all(Some(&frame));
+                    } else {
+                        self.upload_live_frame_all(&frame);
                     }
                 }
+                let (dest, _, _) = lens_transform(&mon, &self.effects);
+                self.last_lens_rect_px = Some((
+                    (dest.left.floor() as i32 - 8).max(0),
+                    (dest.top.floor() as i32 - 8).max(0),
+                    (dest.right.ceil() as i32 + 8).min(mon.width.max(1)),
+                    (dest.bottom.ceil() as i32 + 8).min(mon.height.max(1)),
+                ));
                 self.register_hotkeys();
                 self.sync_overlay_click_through();
                 self.render_pending = true;
@@ -540,12 +610,10 @@ impl X11EngineRuntime {
         if enabled {
             let mon = self.current_monitor();
             if let Some(frame) = self.capture_monitor_frame(&mon, true) {
-                if let Some(c) = self.compositor.as_mut() {
-                    c.set_frozen_frame(Some(&frame));
-                }
+                self.set_frozen_frame_all(Some(&frame));
             }
-        } else if let Some(c) = self.compositor.as_mut() {
-            c.set_frozen_frame(None);
+        } else {
+            self.set_frozen_frame_all(None);
         }
         self.effects.freeze_enabled = enabled;
         self.render_pending = true;
@@ -664,9 +732,7 @@ impl X11EngineRuntime {
 
         if mode != LiveShareMode::Window {
             self.last_bound_window_bounds = None;
-            if let Some(c) = self.compositor.as_mut() {
-                c.clear_window_frame();
-            }
+            self.clear_window_frame_all();
         }
         self.live_last_source_size = None;
         self.live_last_adapt_at = None;
@@ -769,9 +835,7 @@ impl X11EngineRuntime {
                 pixels: self.capture_scratch[..need].to_vec(),
                 format: FramePixelFormat::Bgra8,
             };
-            if let Some(c) = self.compositor.as_mut() {
-                c.upload_window_frame(&frame);
-            }
+            self.upload_window_frame_all(&frame);
             self.live_output_dirty = true;
         }
     }
@@ -780,9 +844,7 @@ impl X11EngineRuntime {
         let mon = self.current_monitor();
         if !self.effects.freeze_enabled && self.live_share_mode != LiveShareMode::Window {
             if let Some(frame) = self.capture_monitor_frame(&mon, true) {
-                if let Some(c) = self.compositor.as_mut() {
-                    c.upload_live_frame(&frame);
-                }
+                self.upload_live_frame_all(&frame);
             }
         } else if self.live_share_mode == LiveShareMode::Window {
             self.poll_window_capture();
@@ -841,7 +903,7 @@ impl X11EngineRuntime {
                 monitor: &mon,
             };
             comp.render_screenshot_frame(&input)
-                .unwrap_or_else(|_| render_screenshot_cpu_fallback(&input, None))
+                .unwrap_or_else(|_| self.software_compositor.render_screenshot_rgba(&input, None))
         } else {
             let input = CompositorSceneInput {
                 out_width: out_w,
@@ -853,7 +915,7 @@ impl X11EngineRuntime {
                 effects: &self.effects,
                 monitor: &mon,
             };
-            render_screenshot_cpu_fallback(&input, None)
+            self.software_compositor.render_screenshot_rgba(&input, None)
         };
 
         if let Ok(path) = save_and_copy_screenshot(&frame) {
@@ -951,9 +1013,7 @@ impl X11EngineRuntime {
                 if self.effects.zoom_mode != ZoomMode::Off {
                     let mon = self.current_monitor();
                     if let Some(frame) = self.capture_monitor_frame(&mon, true) {
-                        if let Some(c) = self.compositor.as_mut() {
-                            c.set_snapshot_frame(Some(&frame));
-                        }
+                        self.set_snapshot_frame_all(Some(&frame));
                         self.render_pending = true;
                         self.live_output_dirty = true;
                     }
@@ -1376,9 +1436,7 @@ impl X11EngineRuntime {
                 if self.effects.zoom_mode != ZoomMode::Off {
                     let mon = self.current_monitor();
                     if let Some(frame) = self.capture_monitor_frame(&mon, true) {
-                        if let Some(c) = self.compositor.as_mut() {
-                            c.set_snapshot_frame(Some(&frame));
-                        }
+                        self.set_snapshot_frame_all(Some(&frame));
                         self.render_pending = true;
                         self.live_output_dirty = true;
                     }
@@ -1700,6 +1758,8 @@ impl X11EngineRuntime {
                 }
             }
             if step.zoom_closed {
+                self.last_lens_rect_px = None;
+                self.live_clean_bg = None;
                 self.register_hotkeys();
                 self.sync_overlay_click_through();
                 self.render_pending = true;
@@ -1708,16 +1768,53 @@ impl X11EngineRuntime {
             }
         }
 
+        if self.effects.zoom_mode == ZoomMode::Off {
+            self.last_lens_rect_px = None;
+            self.live_clean_bg = None;
+        }
+
         let need_live_capture = !self.effects.freeze_enabled
             && ((self.effects.zoom_mode != ZoomMode::Off
                 && self.effects.zoom_capture_mode == ZoomCaptureMode::LiveDxgi)
                 || self.live_share_mode == LiveShareMode::Region);
 
         if need_live_capture {
-            if let Some(frame) = self.capture_monitor_frame(&mon, false) {
-                if let Some(c) = self.compositor.as_mut() {
-                    c.upload_live_frame(&frame);
+            if let Some(mut frame) = self.capture_monitor_frame(&mon, false) {
+                if self.effects.zoom_mode == ZoomMode::LocalLens && !self.effects.zoom_closing {
+                    if let (Some((lx0, ly0, lx1, ly1)), Some(prev)) =
+                        (self.last_lens_rect_px, self.live_clean_bg.as_ref())
+                    {
+                        if prev.width == frame.width
+                            && prev.height == frame.height
+                            && prev.format == frame.format
+                        {
+                            let fw = frame.width as i32;
+                            let fh = frame.height as i32;
+                            let x0 = lx0.clamp(0, fw);
+                            let y0 = ly0.clamp(0, fh);
+                            let x1 = lx1.clamp(0, fw);
+                            let y1 = ly1.clamp(0, fh);
+                            if x1 > x0 && y1 > y0 {
+                                let stride = frame.width as usize * 4;
+                                let row_bytes = (x1 - x0) as usize * 4;
+                                for row in y0..y1 {
+                                    let off = (row as usize) * stride + (x0 as usize) * 4;
+                                    frame.pixels[off..off + row_bytes]
+                                        .copy_from_slice(&prev.pixels[off..off + row_bytes]);
+                                }
+                            }
+                        }
+                    }
+                    self.live_clean_bg = Some(frame.clone());
+                    let (dest, _, _) = lens_transform(&mon, &self.effects);
+                    self.last_lens_rect_px = Some((
+                        (dest.left.floor() as i32 - 8).max(0),
+                        (dest.top.floor() as i32 - 8).max(0),
+                        (dest.right.ceil() as i32 + 8).min(mon.width.max(1)),
+                        (dest.bottom.ceil() as i32 + 8).min(mon.height.max(1)),
+                    ));
                 }
+                self.upload_live_frame_all(&frame);
                 if self.effects.zoom_mode != ZoomMode::Off {
                     self.render_pending = true;
                 }
@@ -1742,18 +1839,50 @@ impl X11EngineRuntime {
         }
 
         if self.render_pending {
-            if let (Some(c), Some(s)) = (self.compositor.as_mut(), self.overlay_surface.as_ref()) {
-                let input = CompositorSceneInput {
-                    out_width: s.width,
-                    out_height: s.height,
-                    source_rect_local: None,
-                    use_window_frame: false,
-                    opaque_composite: false,
-                    engine: &self.annotations,
-                    effects: &self.effects,
-                    monitor: &mon,
-                };
-                let _ = c.render_to_surface(s, &input);
+            let out_w = self
+                .overlay_surface
+                .as_ref()
+                .map(|s| s.width)
+                .unwrap_or_else(|| mon.width.max(1) as u32);
+            let out_h = self
+                .overlay_surface
+                .as_ref()
+                .map(|s| s.height)
+                .unwrap_or_else(|| mon.height.max(1) as u32);
+            let input = CompositorSceneInput {
+                out_width: out_w,
+                out_height: out_h,
+                source_rect_local: None,
+                use_window_frame: false,
+                opaque_composite: false,
+                engine: &self.annotations,
+                effects: &self.effects,
+                monitor: &mon,
+            };
+            let mut presented_gpu = false;
+            if !self.use_software_overlay {
+                if let (Some(c), Some(s)) = (self.compositor.as_mut(), self.overlay_surface.as_ref()) {
+                    match c.render_to_surface(s, &input) {
+                        Ok(()) => presented_gpu = true,
+                        Err(err) => {
+                            eprintln!(
+                                "[SpotInk X11] GPU overlay present failed ({err}); falling back to software ARGB"
+                            );
+                            self.use_software_overlay = true;
+                        }
+                    }
+                }
+            }
+            if !presented_gpu {
+                let bgra = self.software_compositor.render_scene_bgra(&input);
+                unsafe {
+                    spotink_x11_overlay_present_bgra(
+                        self.x11_ctx,
+                        bgra.as_ptr(),
+                        input.out_width,
+                        input.out_height,
+                    );
+                }
             }
             self.render_pending = false;
         }
@@ -1854,13 +1983,33 @@ impl X11EngineRuntime {
                     }
                 }
 
-                if let (Some(c), Some(s)) =
-                    (self.compositor.as_mut(), self.live_output_surface.as_mut())
-                {
-                    c.resize_surface(s, ow, oh);
+                let mut presented_live_gpu = false;
+                if !self.use_software_live {
+                    if let (Some(c), Some(s)) =
+                        (self.compositor.as_mut(), self.live_output_surface.as_mut())
+                    {
+                        c.resize_surface(s, ow, oh);
+                        let input = CompositorSceneInput {
+                            out_width: s.width,
+                            out_height: s.height,
+                            source_rect_local,
+                            use_window_frame,
+                            opaque_composite: true,
+                            engine: &self.annotations,
+                            effects: &self.effects,
+                            monitor: &mon,
+                        };
+                        if c.render_to_surface(s, &input).is_ok() {
+                            presented_live_gpu = true;
+                        } else {
+                            self.use_software_live = true;
+                        }
+                    }
+                }
+                if !presented_live_gpu {
                     let input = CompositorSceneInput {
-                        out_width: s.width,
-                        out_height: s.height,
+                        out_width: ow.max(1),
+                        out_height: oh.max(1),
                         source_rect_local,
                         use_window_frame,
                         opaque_composite: true,
@@ -1868,7 +2017,15 @@ impl X11EngineRuntime {
                         effects: &self.effects,
                         monitor: &mon,
                     };
-                    let _ = c.render_to_surface(s, &input);
+                    let bgra = self.software_compositor.render_scene_bgra(&input);
+                    unsafe {
+                        spotink_x11_live_output_present_bgra(
+                            self.x11_ctx,
+                            bgra.as_ptr(),
+                            ow.max(1),
+                            oh.max(1),
+                        );
+                    }
                 }
             }
             self.live_output_dirty = false;
@@ -1910,11 +2067,17 @@ pub fn start_x11_engine(app: AppHandle, shared: Arc<SharedAppState>) -> bool {
         .as_ref()
         .and_then(|name| monitors.iter().position(|m| &m.name == name))
         .unwrap_or(0);
+    let has_compositor = unsafe { spotink_x11_has_compositor(x11_ctx) != 0 };
+    let platform_notice = if has_compositor {
+        None
+    } else {
+        Some("未检测到 X11 桌面合成器（如 picom / KWin / Mutter）：透明叠加层可能无法正常透明，建议启用窗口合成器。".to_string())
+    };
     {
         let mut ui = shared.ui.write();
         ui.monitors = monitors.clone();
         ui.active_monitor_id = initial_monitor_id;
-        ui.platform_notice = None;
+        ui.platform_notice = platform_notice.clone();
     }
 
     let initial_mon = monitors
@@ -1950,23 +2113,36 @@ pub fn start_x11_engine(app: AppHandle, shared: Arc<SharedAppState>) -> bool {
             &mut visual_id,
         )
     };
-    let compositor = GpuCompositor::new().ok();
-    let overlay_surface = if overlay_win != 0 {
-        compositor.as_ref().and_then(|c| unsafe {
-            create_wgpu_surface_for_x11(
-                c,
-                x11_ctx,
-                overlay_win,
-                visual_id,
-                initial_mon.width as u32,
-                initial_mon.height as u32,
-                true,
-            )
-            .ok()
-        })
-    } else {
-        None
-    };
+    let (compositor, overlay_surface, use_software_overlay, use_software_live) =
+        if overlay_win != 0 {
+            let dpy_ptr = unsafe { spotink_x11_display_ptr(x11_ctx) };
+            let screen = unsafe { spotink_x11_screen(x11_ctx) };
+            let dpy_handle = XlibDisplayHandle::new(NonNull::new(dpy_ptr), screen);
+            let mut win_handle = XlibWindowHandle::new(overlay_win as c_ulong);
+            win_handle.visual_id = visual_id as c_ulong;
+            let target = wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: RawDisplayHandle::Xlib(dpy_handle),
+                raw_window_handle: RawWindowHandle::Xlib(win_handle),
+            };
+            match unsafe {
+                GpuCompositor::new_for_surface(
+                    target,
+                    initial_mon.width.max(1) as u32,
+                    initial_mon.height.max(1) as u32,
+                    true,
+                )
+            } {
+                Ok((comp, surf)) => (Some(comp), Some(surf), false, false),
+                Err(err) => {
+                    eprintln!(
+                        "[SpotInk X11] GPU overlay unavailable ({err}); enabling software ARGB compositor"
+                    );
+                    (None, None, true, true)
+                }
+            }
+        } else {
+            (None, None, true, true)
+        };
 
     let x11_ptr_usize = x11_ctx as usize;
     std::thread::Builder::new()
@@ -1980,6 +2156,12 @@ pub fn start_x11_engine(app: AppHandle, shared: Arc<SharedAppState>) -> bool {
                 cmd_rx,
                 x11_ctx,
                 compositor,
+                software_compositor: SoftwareCompositor::new(),
+                use_software_overlay,
+                use_software_live,
+                platform_notice,
+                live_clean_bg: None,
+                last_lens_rect_px: None,
                 overlay_surface,
                 live_output_surface: None,
                 has_live_output: false,

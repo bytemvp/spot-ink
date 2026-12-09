@@ -1,9 +1,12 @@
 pub mod screenshot_io;
+pub mod software;
 pub mod uniforms;
 pub mod vector_layer;
 
 #[cfg_attr(target_os = "windows", allow(unused_imports))]
 pub use screenshot_io::{save_and_copy_screenshot, FramePixelFormat, GpuFrame};
+#[cfg_attr(target_os = "windows", allow(unused_imports))]
+pub use software::SoftwareCompositor;
 pub use uniforms::CompositeUniforms;
 pub use vector_layer::AnnotationLayerCache;
 
@@ -43,6 +46,9 @@ struct GpuTextureSlot {
 /// Shared cross-platform 4-layer GPU compositor built on `wgpu` (Metal / Vulkan / DX12)
 /// + `tiny-skia` cached vector layer.
 pub struct GpuCompositor {
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    adapter: wgpu::Adapter,
+    #[allow(dead_code)]
     instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -72,8 +78,56 @@ impl GpuCompositor {
             compatible_surface: None,
             force_fallback_adapter: false,
         }))
+        .or_else(|| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: true,
+            }))
+        })
         .ok_or_else(|| "No compatible GPU adapter found for wgpu".to_string())?;
 
+        Self::build_from_adapter(instance, adapter)
+    }
+
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub unsafe fn new_for_surface(
+        target: wgpu::SurfaceTargetUnsafe,
+        width: u32,
+        height: u32,
+        transparent: bool,
+    ) -> Result<(Self, CompositorSurface), String> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
+            ..Default::default()
+        });
+        let surface = instance
+            .create_surface_unsafe(target)
+            .map_err(|e| format!("create_surface_unsafe failed: {}", e))?;
+
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+        }))
+        .or_else(|| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: true,
+            }))
+        })
+        .ok_or_else(|| "No compatible GPU adapter found for target surface".to_string())?;
+
+        let comp = Self::build_from_adapter(instance, adapter)?;
+        let surf = comp.configure_surface(surface, width, height, transparent)?;
+        Ok((comp, surf))
+    }
+
+    fn build_from_adapter(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+    ) -> Result<Self, String> {
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("spotink-wgpu-device"),
@@ -176,6 +230,7 @@ impl GpuCompositor {
         let fallback_view = fallback_tex.view;
 
         Ok(Self {
+            adapter,
             instance,
             device,
             queue,
@@ -195,37 +250,26 @@ impl GpuCompositor {
     }
 
     #[cfg_attr(target_os = "windows", allow(dead_code))]
-    pub unsafe fn create_surface(
+    fn configure_surface(
         &self,
-        target: wgpu::SurfaceTargetUnsafe,
+        surface: wgpu::Surface<'static>,
         width: u32,
         height: u32,
         transparent: bool,
     ) -> Result<CompositorSurface, String> {
-        let surface = self
-            .instance
-            .create_surface_unsafe(target)
-            .map_err(|e| format!("create_surface_unsafe failed: {}", e))?;
         let w = width.max(1);
         let h = height.max(1);
-        let caps = surface.get_capabilities(&pollster::block_on(self.instance.request_adapter(
-            &wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            },
-        ))
-        .ok_or_else(|| "No adapter compatible with target surface".to_string())?);
+        let caps = surface.get_capabilities(&self.adapter);
+        if caps.formats.is_empty() || caps.alpha_modes.is_empty() {
+            return Err("GPU surface reported no supported formats or alpha modes".to_string());
+        }
 
         let format = if caps.formats.contains(&wgpu::TextureFormat::Bgra8Unorm) {
             wgpu::TextureFormat::Bgra8Unorm
         } else if caps.formats.contains(&wgpu::TextureFormat::Rgba8Unorm) {
             wgpu::TextureFormat::Rgba8Unorm
         } else {
-            caps.formats
-                .first()
-                .copied()
-                .unwrap_or(wgpu::TextureFormat::Bgra8Unorm)
+            caps.formats[0]
         };
 
         let alpha_mode = if transparent {
@@ -239,8 +283,10 @@ impl GpuCompositor {
                 .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
             {
                 wgpu::CompositeAlphaMode::PostMultiplied
+            } else if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Inherit) {
+                wgpu::CompositeAlphaMode::Inherit
             } else {
-                caps.alpha_modes[0]
+                return Err("GPU surface lacks transparent alpha mode".to_string());
             }
         } else if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
             wgpu::CompositeAlphaMode::Opaque
@@ -272,6 +318,21 @@ impl GpuCompositor {
             width: w,
             height: h,
         })
+    }
+
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub unsafe fn create_surface(
+        &self,
+        target: wgpu::SurfaceTargetUnsafe,
+        width: u32,
+        height: u32,
+        transparent: bool,
+    ) -> Result<CompositorSurface, String> {
+        let surface = self
+            .instance
+            .create_surface_unsafe(target)
+            .map_err(|e| format!("create_surface_unsafe failed: {}", e))?;
+        self.configure_surface(surface, width, height, transparent)
     }
 
     #[cfg_attr(target_os = "windows", allow(dead_code))]
@@ -645,71 +706,8 @@ pub fn render_screenshot_cpu_fallback(
     input: &CompositorSceneInput<'_>,
     bg_frame: Option<&GpuFrame>,
 ) -> GpuFrame {
-    let w = input.out_width.max(1);
-    let h = input.out_height.max(1);
-    let mon_w = input.monitor.width.max(1);
-    let mon_h = input.monitor.height.max(1);
-
-    let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
-    for px in out.as_chunks_mut::<4>().0 {
-        px[0] = 13;
-        px[1] = 13;
-        px[2] = 18;
-        px[3] = 255;
-    }
-
-    if let Some(bg) = bg_frame {
-        let rgba = bg.to_opaque_rgba();
-        let copy_w = w.min(bg.width) as usize;
-        let copy_h = h.min(bg.height) as usize;
-        for y in 0..copy_h {
-            let src = &rgba[y * (bg.width as usize) * 4..y * (bg.width as usize) * 4 + copy_w * 4];
-            let dst = &mut out[y * (w as usize) * 4..y * (w as usize) * 4 + copy_w * 4];
-            dst.copy_from_slice(src);
-        }
-    }
-
-    let mut cache = AnnotationLayerCache::new();
-    cache.sync(input.engine, mon_w as u32, mon_h as u32, input.monitor.dpi_scale);
-    if cache.has_content() {
-        if let Some(ann) = cache.pixels_rgba_premul() {
-            let (sx, sy) = input
-                .source_rect_local
-                .map(|(x, y, _, _)| (x.round().max(0.0) as i32, y.round().max(0.0) as i32))
-                .unwrap_or((0, 0));
-            for y in 0..h as i32 {
-                let my = sy + y;
-                if my < 0 || my >= mon_h {
-                    continue;
-                }
-                for x in 0..w as i32 {
-                    let mx = sx + x;
-                    if mx < 0 || mx >= mon_w {
-                        continue;
-                    }
-                    let si = ((my as usize) * (mon_w as usize) + (mx as usize)) * 4;
-                    let di = ((y as usize) * (w as usize) + (x as usize)) * 4;
-                    let sa = ann[si + 3] as f32 / 255.0;
-                    if sa > 0.001 {
-                        let inv = 1.0 - sa;
-                        out[di] = (ann[si] as f32 + out[di] as f32 * inv).clamp(0.0, 255.0) as u8;
-                        out[di + 1] =
-                            (ann[si + 1] as f32 + out[di + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
-                        out[di + 2] =
-                            (ann[si + 2] as f32 + out[di + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
-                        out[di + 3] = 255;
-                    }
-                }
-            }
-        }
-    }
-
-    GpuFrame {
-        width: w,
-        height: h,
-        pixels: out,
-        format: FramePixelFormat::Rgba8,
-    }
+    let mut sw = SoftwareCompositor::new();
+    sw.render_screenshot_rgba(input, bg_frame)
 }
 
 fn frame_to_wgpu_format(fmt: FramePixelFormat) -> wgpu::TextureFormat {

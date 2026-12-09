@@ -189,8 +189,12 @@ void spotink_mac_configure_toolbar_window(void *ns_window_ptr) {
 
 @implementation SpotInkOverlayView
 
-+ (Class)layerClass {
-    return [CAMetalLayer class];
+- (CALayer *)makeBackingLayer {
+    return [CAMetalLayer layer];
+}
+
+- (BOOL)wantsUpdateLayer {
+    return YES;
 }
 
 - (BOOL)isFlipped {
@@ -252,6 +256,7 @@ void spotink_mac_configure_toolbar_window(void *ns_window_ptr) {
 @interface SpotInkOverlayHolder : NSObject
 @property (nonatomic, strong) SpotInkOverlayPanel *panel;
 @property (nonatomic, strong) SpotInkOverlayView *view;
+@property (nonatomic, strong) CAMetalLayer *metalLayer;
 @end
 
 @implementation SpotInkOverlayHolder
@@ -288,15 +293,18 @@ void *spotink_mac_overlay_create(
         [panel setLevel:(NSStatusWindowLevel + 2)];
 
         SpotInkOverlayView *view = [[SpotInkOverlayView alloc] initWithFrame:NSMakeRect(0, 0, rect.size.width, rect.size.height)];
-        view.wantsLayer = YES;
         view.mouseCb = cb;
         view.cbCtx = ctx;
         view.dpiScale = dpi_scale;
 
-        CAMetalLayer *metalLayer = (CAMetalLayer *)view.layer;
-        metalLayer.contentsScale = dpi_scale > 0.5f ? (CGFloat)dpi_scale : 1.0;
+        CGFloat scale = dpi_scale > 0.5f ? (CGFloat)dpi_scale : 1.0;
+        CAMetalLayer *metalLayer = [CAMetalLayer layer];
+        metalLayer.contentsScale = scale;
+        metalLayer.drawableSize = CGSizeMake(fmax((CGFloat)w_px, 1.0), fmax((CGFloat)h_px, 1.0));
         metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         metalLayer.opaque = NO;
+        view.layer = metalLayer;
+        view.wantsLayer = YES;
 
         panel.contentView = view;
         [panel orderFrontRegardless];
@@ -304,14 +312,15 @@ void *spotink_mac_overlay_create(
         holder = [SpotInkOverlayHolder new];
         holder.panel = panel;
         holder.view = view;
+        holder.metalLayer = metalLayer;
     });
     return (__bridge_retained void *)holder;
 }
 
-void *spotink_mac_overlay_ns_view(void *handle) {
+void *spotink_mac_overlay_metal_layer(void *handle) {
     if (!handle) return NULL;
     SpotInkOverlayHolder *holder = (__bridge SpotInkOverlayHolder *)handle;
-    return (__bridge void *)holder.view;
+    return (__bridge void *)holder.metalLayer;
 }
 
 void spotink_mac_overlay_set_frame(
@@ -329,8 +338,8 @@ void spotink_mac_overlay_set_frame(
         [holder.panel setFrame:rect display:YES];
         holder.view.dpiScale = dpi_scale;
         holder.view.frame = NSMakeRect(0, 0, rect.size.width, rect.size.height);
-        CAMetalLayer *ml = (CAMetalLayer *)holder.view.layer;
-        ml.contentsScale = dpi_scale > 0.5f ? (CGFloat)dpi_scale : 1.0;
+        holder.metalLayer.contentsScale = dpi_scale > 0.5f ? (CGFloat)dpi_scale : 1.0;
+        holder.metalLayer.drawableSize = CGSizeMake(fmax((CGFloat)w_px, 1.0), fmax((CGFloat)h_px, 1.0));
         [holder.panel orderFrontRegardless];
     });
 }
@@ -361,6 +370,7 @@ void spotink_mac_overlay_destroy(void *handle) {
     run_on_main_sync(^{
         [holder.panel orderOut:nil];
         [holder.panel close];
+        holder.metalLayer = nil;
         holder.panel = nil;
         holder.view = nil;
     });
@@ -661,8 +671,12 @@ void spotink_mac_region_destroy(void *handle) {
 @end
 
 @implementation SpotInkLiveMetalView
-+ (Class)layerClass {
-    return [CAMetalLayer class];
+- (CALayer *)makeBackingLayer {
+    return [CAMetalLayer layer];
+}
+
+- (BOOL)wantsUpdateLayer {
+    return YES;
 }
 @end
 
@@ -699,6 +713,7 @@ void spotink_mac_region_destroy(void *handle) {
 @interface SpotInkLiveOutputHolder : NSObject
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) SpotInkLiveMetalView *view;
+@property (nonatomic, strong) CAMetalLayer *metalLayer;
 @property (nonatomic, strong) SpotInkLiveOutputDelegate *delegate;
 @end
 
@@ -739,11 +754,14 @@ void *spotink_mac_live_output_create(
         win.delegate = del;
 
         SpotInkLiveMetalView *view = [[SpotInkLiveMetalView alloc] initWithFrame:NSMakeRect(0, 0, rect.size.width, rect.size.height)];
-        view.wantsLayer = YES;
-        CAMetalLayer *ml = (CAMetalLayer *)view.layer;
-        ml.contentsScale = dpi_scale > 0.5f ? (CGFloat)dpi_scale : 1.0;
+        CGFloat scale = dpi_scale > 0.5f ? (CGFloat)dpi_scale : 1.0;
+        CAMetalLayer *ml = [CAMetalLayer layer];
+        ml.contentsScale = scale;
+        ml.drawableSize = CGSizeMake(fmax((CGFloat)w_px, 1.0), fmax((CGFloat)h_px, 1.0));
         ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
         ml.opaque = YES;
+        view.layer = ml;
+        view.wantsLayer = YES;
 
         win.contentView = view;
         [win orderFrontRegardless];
@@ -751,15 +769,16 @@ void *spotink_mac_live_output_create(
         holder = [SpotInkLiveOutputHolder new];
         holder.window = win;
         holder.view = view;
+        holder.metalLayer = ml;
         holder.delegate = del;
     });
     return (__bridge_retained void *)holder;
 }
 
-void *spotink_mac_live_output_ns_view(void *handle) {
+void *spotink_mac_live_output_metal_layer(void *handle) {
     if (!handle) return NULL;
     SpotInkLiveOutputHolder *holder = (__bridge SpotInkLiveOutputHolder *)handle;
-    return (__bridge void *)holder.view;
+    return (__bridge void *)holder.metalLayer;
 }
 
 void spotink_mac_live_output_get_size_px(
@@ -809,8 +828,7 @@ void spotink_mac_live_output_reset_position(
         }
         NSRect rect = appkit_rect_from_px(x_px, y_px, w_px, h_px, dpi_scale);
         [holder.window setFrame:rect display:YES];
-        CAMetalLayer *ml = (CAMetalLayer *)holder.view.layer;
-        ml.contentsScale = dpi_scale > 0.5f ? (CGFloat)dpi_scale : 1.0;
+        holder.metalLayer.contentsScale = dpi_scale > 0.5f ? (CGFloat)dpi_scale : 1.0;
         [holder.window orderFrontRegardless];
     });
 }
@@ -868,8 +886,7 @@ void spotink_mac_live_output_adapt_size(
             fabs(nextFrame.size.height - curFrame.size.height) >= 1.0) {
             [win setFrame:nextFrame display:YES animate:NO];
         }
-        CAMetalLayer *ml = (CAMetalLayer *)holder.view.layer;
-        ml.contentsScale = scale;
+        holder.metalLayer.contentsScale = scale;
     });
 }
 
@@ -880,6 +897,7 @@ void spotink_mac_live_output_destroy(void *handle) {
         holder.window.delegate = nil;
         [holder.window orderOut:nil];
         [holder.window close];
+        holder.metalLayer = nil;
         holder.window = nil;
         holder.view = nil;
         holder.delegate = nil;
@@ -910,24 +928,26 @@ uint32_t spotink_mac_enumerate_windows(SpotInkMacWindowInfo *out_list, uint32_t 
     __block uint32_t written = 0;
 
     if (@available(macOS 12.3, *)) {
-        SCShareableContent *content = fetch_shareable_content_sync();
-        if (content) {
-            for (SCWindow *w in content.windows) {
-                if (written >= cap) break;
-                if (!w.isOnScreen) continue;
-                if (w.owningApplication && w.owningApplication.processID == self_pid) continue;
-                if (w.frame.size.width < 80 || w.frame.size.height < 60) continue;
-                NSString *title = w.title ?: @"";
-                if (title.length == 0 || [title hasPrefix:@"SpotInk"]) continue;
-                NSString *proc = w.owningApplication.applicationName ?: @"macOS App";
-                SpotInkMacWindowInfo *dst = &out_list[written++];
-                dst->window_id = w.windowID;
-                dst->width = (int32_t)llround(w.frame.size.width);
-                dst->height = (int32_t)llround(w.frame.size.height);
-                copy_cstr(dst->title, sizeof(dst->title), title);
-                copy_cstr(dst->process_name, sizeof(dst->process_name), proc);
+        if (CGPreflightScreenCaptureAccess()) {
+            SCShareableContent *content = fetch_shareable_content_sync();
+            if (content) {
+                for (SCWindow *w in content.windows) {
+                    if (written >= cap) break;
+                    if (!w.isOnScreen) continue;
+                    if (w.owningApplication && w.owningApplication.processID == self_pid) continue;
+                    if (w.frame.size.width < 80 || w.frame.size.height < 60) continue;
+                    NSString *title = w.title ?: @"";
+                    if (title.length == 0 || [title hasPrefix:@"SpotInk"]) continue;
+                    NSString *proc = w.owningApplication.applicationName ?: @"macOS App";
+                    SpotInkMacWindowInfo *dst = &out_list[written++];
+                    dst->window_id = w.windowID;
+                    dst->width = (int32_t)llround(w.frame.size.width);
+                    dst->height = (int32_t)llround(w.frame.size.height);
+                    copy_cstr(dst->title, sizeof(dst->title), title);
+                    copy_cstr(dst->process_name, sizeof(dst->process_name), proc);
+                }
+                return written;
             }
-            return written;
         }
     }
 

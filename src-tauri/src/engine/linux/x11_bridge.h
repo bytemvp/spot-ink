@@ -64,7 +64,19 @@ uint64_t spotink_x11_overlay_create(
 );
 void spotink_x11_overlay_set_geometry(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
 void spotink_x11_overlay_set_click_through(void *ctx, uint8_t click_through);
+void spotink_x11_overlay_set_click_through_with_hole(
+    void *ctx,
+    uint8_t click_through,
+    int32_t hole_x,
+    int32_t hole_y,
+    int32_t hole_w,
+    int32_t hole_h
+);
 void spotink_x11_overlay_set_visible(void *ctx, uint8_t visible);
+uint8_t spotink_x11_has_compositor(void *ctx);
+uint8_t spotink_x11_overlay_present_bgra(void *ctx, const uint8_t *bgra, uint32_t w, uint32_t h);
+uint8_t spotink_x11_live_output_present_bgra(void *ctx, const uint8_t *bgra, uint32_t w, uint32_t h);
+void spotink_x11_raise_self_ui_windows(void *ctx);
 
 uint64_t spotink_x11_region_create(
     void *ctx,

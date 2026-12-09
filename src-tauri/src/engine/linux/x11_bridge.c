@@ -46,8 +46,12 @@ typedef struct {
     Visual *argb_visual;
     int argb_depth;
     Colormap argb_cmap;
+    uint8_t has_argb_visual;
 
     Window overlay_win;
+    GC overlay_gc;
+    int32_t overlay_x;
+    int32_t overlay_y;
     int32_t overlay_w;
     int32_t overlay_h;
     uint8_t overlay_click_through;
@@ -72,6 +76,7 @@ typedef struct {
     int32_t rf_start_h;
 
     Window live_win;
+    GC live_gc;
     uint32_t live_w;
     uint32_t live_h;
     uint8_t live_minimized;
@@ -184,7 +189,13 @@ void *spotink_x11_init(void) {
     ctx->dpy = dpy;
     ctx->screen = DefaultScreen(dpy);
     ctx->root = RootWindow(dpy, ctx->screen);
-    find_argb_visual(dpy, ctx->screen, &ctx->argb_visual, &ctx->argb_depth, &ctx->argb_cmap);
+    ctx->has_argb_visual = (uint8_t)find_argb_visual(
+        dpy,
+        ctx->screen,
+        &ctx->argb_visual,
+        &ctx->argb_depth,
+        &ctx->argb_cmap
+    );
 
     ctx->atom_wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     ctx->atom_wm_state = XInternAtom(dpy, "_NET_WM_STATE", False);
@@ -226,6 +237,10 @@ void *spotink_x11_init(void) {
 }
 
 static void overlay_destroy(SpotInkX11Ctx *ctx) {
+    if (ctx->overlay_gc) {
+        XFreeGC(ctx->dpy, ctx->overlay_gc);
+        ctx->overlay_gc = NULL;
+    }
     if (ctx->overlay_win) {
         XDestroyWindow(ctx->dpy, ctx->overlay_win);
         ctx->overlay_win = 0;
@@ -392,6 +407,9 @@ uint64_t spotink_x11_overlay_create(
     }
 
     ctx->overlay_win = win;
+    ctx->overlay_gc = XCreateGC(ctx->dpy, win, 0, NULL);
+    ctx->overlay_x = x;
+    ctx->overlay_y = y;
     ctx->overlay_w = ww;
     ctx->overlay_h = hh;
     ctx->overlay_click_through = 1;
@@ -409,6 +427,8 @@ void spotink_x11_overlay_set_geometry(void *raw, int32_t x, int32_t y, int32_t w
     if (!raw) return;
     SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
     if (!ctx->overlay_win) return;
+    ctx->overlay_x = x;
+    ctx->overlay_y = y;
     ctx->overlay_w = w > 1 ? w : 1;
     ctx->overlay_h = h > 1 ? h : 1;
     XMoveResizeWindow(ctx->dpy, ctx->overlay_win, x, y, (unsigned int)ctx->overlay_w, (unsigned int)ctx->overlay_h);
@@ -416,7 +436,14 @@ void spotink_x11_overlay_set_geometry(void *raw, int32_t x, int32_t y, int32_t w
     XFlush(ctx->dpy);
 }
 
-void spotink_x11_overlay_set_click_through(void *raw, uint8_t click_through) {
+void spotink_x11_overlay_set_click_through_with_hole(
+    void *raw,
+    uint8_t click_through,
+    int32_t hole_x,
+    int32_t hole_y,
+    int32_t hole_w,
+    int32_t hole_h
+) {
     if (!raw) return;
     SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
     if (!ctx->overlay_win) return;
@@ -429,11 +456,34 @@ void spotink_x11_overlay_set_click_through(void *raw, uint8_t click_through) {
     } else {
         XRectangle full = {0, 0, (unsigned short)ctx->overlay_w, (unsigned short)ctx->overlay_h};
         XShapeCombineRectangles(ctx->dpy, ctx->overlay_win, ShapeInput, 0, 0, &full, 1, ShapeSet, YXBanded);
+        if (hole_w > 0 && hole_h > 0) {
+            int32_t lx1 = hole_x - ctx->overlay_x;
+            int32_t ly1 = hole_y - ctx->overlay_y;
+            int32_t lx2 = lx1 + hole_w;
+            int32_t ly2 = ly1 + hole_h;
+            if (lx1 < 0) lx1 = 0;
+            if (ly1 < 0) ly1 = 0;
+            if (lx2 > ctx->overlay_w) lx2 = ctx->overlay_w;
+            if (ly2 > ctx->overlay_h) ly2 = ctx->overlay_h;
+            if (lx2 > lx1 && ly2 > ly1) {
+                XRectangle hole = {
+                    (short)lx1,
+                    (short)ly1,
+                    (unsigned short)(lx2 - lx1),
+                    (unsigned short)(ly2 - ly1)
+                };
+                XShapeCombineRectangles(ctx->dpy, ctx->overlay_win, ShapeInput, 0, 0, &hole, 1, ShapeSubtract, YXBanded);
+            }
+        }
         Cursor cross = XCreateFontCursor(ctx->dpy, XC_crosshair);
         XDefineCursor(ctx->dpy, ctx->overlay_win, cross);
         XFreeCursor(ctx->dpy, cross);
     }
     XFlush(ctx->dpy);
+}
+
+void spotink_x11_overlay_set_click_through(void *raw, uint8_t click_through) {
+    spotink_x11_overlay_set_click_through_with_hole(raw, click_through, 0, 0, 0, 0);
 }
 
 void spotink_x11_overlay_set_visible(void *raw, uint8_t visible) {
@@ -446,6 +496,144 @@ void spotink_x11_overlay_set_visible(void *raw, uint8_t visible) {
         XUnmapWindow(ctx->dpy, ctx->overlay_win);
     }
     XSync(ctx->dpy, False);
+}
+
+uint8_t spotink_x11_has_compositor(void *raw) {
+    if (!raw) return 0;
+    SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
+    char atom_name[64];
+    snprintf(atom_name, sizeof(atom_name), "_NET_WM_CM_S%d", ctx->screen);
+    Atom cm_atom = XInternAtom(ctx->dpy, atom_name, False);
+    return XGetSelectionOwner(ctx->dpy, cm_atom) != None ? 1 : 0;
+}
+
+static uint8_t present_bgra_to_window(
+    Display *dpy,
+    Window win,
+    GC gc,
+    Visual *vis,
+    int depth,
+    const uint8_t *bgra,
+    uint32_t w,
+    uint32_t h
+) {
+    if (!dpy || !win || !gc || !vis || !bgra || w == 0 || h == 0 || w > 16384 || h > 16384) {
+        return 0;
+    }
+    XImage *img = XCreateImage(
+        dpy,
+        vis,
+        (unsigned int)depth,
+        ZPixmap,
+        0,
+        (char *)(uintptr_t)bgra,
+        w,
+        h,
+        32,
+        (int)(w * 4u)
+    );
+    if (!img) return 0;
+    if (img->bits_per_pixel != 32) {
+        img->data = NULL;
+        XDestroyImage(img);
+        return 0;
+    }
+    XPutImage(dpy, win, gc, img, 0, 0, 0, 0, w, h);
+    img->data = NULL;
+    XDestroyImage(img);
+    XFlush(dpy);
+    return 1;
+}
+
+uint8_t spotink_x11_overlay_present_bgra(void *raw, const uint8_t *bgra, uint32_t w, uint32_t h) {
+    if (!raw) return 0;
+    SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
+    return present_bgra_to_window(
+        ctx->dpy,
+        ctx->overlay_win,
+        ctx->overlay_gc,
+        ctx->argb_visual,
+        ctx->argb_depth,
+        bgra,
+        w,
+        h
+    );
+}
+
+uint8_t spotink_x11_live_output_present_bgra(void *raw, const uint8_t *bgra, uint32_t w, uint32_t h) {
+    if (!raw) return 0;
+    SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
+    return present_bgra_to_window(
+        ctx->dpy,
+        ctx->live_win,
+        ctx->live_gc,
+        DefaultVisual(ctx->dpy, ctx->screen),
+        DefaultDepth(ctx->dpy, ctx->screen),
+        bgra,
+        w,
+        h
+    );
+}
+
+void spotink_x11_raise_self_ui_windows(void *raw) {
+    if (!raw) return;
+    SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
+    pid_t self_pid = getpid();
+    Atom actual_type = None;
+    int actual_fmt = 0;
+    unsigned long nitems = 0, bytes_after = 0;
+    unsigned char *prop = NULL;
+    if (XGetWindowProperty(
+            ctx->dpy,
+            ctx->root,
+            ctx->atom_net_client_list,
+            0,
+            256,
+            False,
+            XA_WINDOW,
+            &actual_type,
+            &actual_fmt,
+            &nitems,
+            &bytes_after,
+            &prop) != Success || !prop) {
+        return;
+    }
+
+    Window *wins = (Window *)prop;
+    g_x11_error_flag = 0;
+    int (*prev)(Display *, XErrorEvent *) = XSetErrorHandler(safe_x11_error_handler);
+    for (unsigned long i = 0; i < nitems; i++) {
+        Window w = wins[i];
+        if (w == ctx->overlay_win || w == ctx->region_win || w == ctx->live_win) continue;
+        Atom pt = None;
+        int pf = 0;
+        unsigned long pn = 0, pa = 0;
+        unsigned char *pp = NULL;
+        if (XGetWindowProperty(ctx->dpy, w, ctx->atom_net_wm_pid, 0, 1, False, XA_CARDINAL, &pt, &pf, &pn, &pa, &pp) == Success && pp) {
+            unsigned long wpid = *((unsigned long *)pp);
+            XFree(pp);
+            if ((pid_t)wpid == self_pid) {
+                Window top = w;
+                for (int depth = 0; depth < 16; depth++) {
+                    Window root_ret = 0, parent_ret = 0;
+                    Window *children = NULL;
+                    unsigned int nchild = 0;
+                    if (!XQueryTree(ctx->dpy, top, &root_ret, &parent_ret, &children, &nchild)) {
+                        break;
+                    }
+                    if (children) XFree(children);
+                    if (parent_ret == 0 || parent_ret == ctx->root) {
+                        break;
+                    }
+                    top = parent_ret;
+                }
+                XRaiseWindow(ctx->dpy, top);
+            }
+        }
+    }
+    XSync(ctx->dpy, False);
+    XSetErrorHandler(prev);
+    XFree(prop);
 }
 
 // ============================================================================
@@ -653,6 +841,7 @@ uint64_t spotink_x11_live_output_create(
     XFlush(ctx->dpy);
 
     ctx->live_win = win;
+    ctx->live_gc = XCreateGC(ctx->dpy, win, 0, NULL);
     ctx->live_w = ww;
     ctx->live_h = hh;
     ctx->live_minimized = 0;
@@ -832,6 +1021,10 @@ void spotink_x11_live_output_ensure_unminimized_at_bottom(void *raw) {
 void spotink_x11_live_output_destroy(void *raw) {
     if (!raw) return;
     SpotInkX11Ctx *ctx = (SpotInkX11Ctx *)raw;
+    if (ctx->live_gc) {
+        XFreeGC(ctx->dpy, ctx->live_gc);
+        ctx->live_gc = NULL;
+    }
     if (ctx->live_win) {
         XDestroyWindow(ctx->dpy, ctx->live_win);
         ctx->live_win = 0;
