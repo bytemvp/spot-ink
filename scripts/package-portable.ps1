@@ -1,7 +1,7 @@
 ﻿$ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
-$Version = "0.3.0"
+$Version = "0.3.1"
 $ReleaseExe = Join-Path $Root "src-tauri\target\release\spotink.exe"
 $OutDir = Join-Path $Root "dist-portable\SpotInk-v$Version-win64"
 

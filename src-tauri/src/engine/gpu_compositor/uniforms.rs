@@ -1,4 +1,4 @@
-use crate::engine::effects::{fullscreen_transform, lens_transform, EffectState, NormRect};
+use crate::engine::effects::{lens_transform, EffectState, NormRect};
 use crate::state::{LensShape, MonitorInfo, SpotlightShape, ZoomMode};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,14 +39,14 @@ pub struct CompositeUniforms {
     pub viewport_rect: [f32; 4],
     /// `[src_x, src_y, inv_vp_scale, dpi_scale]`
     pub source_rect: [f32; 4],
-    /// `[zoom_mode (0=Off,1=LocalLens,2=Fullscreen), lens_shape (0=Circle,1=RoundedRect), has_bg, bitflags]`
+    /// `[zoom_mode (0=Off,1=LocalLens), lens_shape (0=Circle,1=RoundedRect), has_bg, bitflags]`
     /// `bitflags`: bit0 = draw_base, bit1 = opaque_composite, bit2 = has_annotations
     pub flags: [u32; 4],
     /// `[zoom_scale, src_local_x, src_local_y, dst_local_x]`
     pub zoom_transform: [f32; 4],
     /// `[dst_local_y, bg_dst_x, bg_dst_y, bg_dst_w]`
     pub zoom_extra: [f32; 4],
-    /// `[bg_dst_h, 0.0, 0.0, 0.0]`
+    /// `[bg_dst_h, zoom_open_progress, chrome_state, 0.0]`
     pub bg_extra: [f32; 4],
     /// `[left, top, right, bottom]` in monitor-local pixels
     pub lens_rect: [f32; 4],
@@ -94,7 +94,6 @@ impl CompositeUniforms {
         let zoom_mode_u = match effects.zoom_mode {
             ZoomMode::Off => 0,
             ZoomMode::LocalLens => 1,
-            ZoomMode::Fullscreen => 2,
         };
         let lens_shape_u = match effects.lens_shape {
             LensShape::Circle => 0,
@@ -114,17 +113,6 @@ impl CompositeUniforms {
 
         let (zt_scale, zt_sx, zt_sy, zt_dx, zt_dy, lens_arr) = match effects.zoom_mode {
             ZoomMode::Off => (1.0, 0.0, 0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 0.0]),
-            ZoomMode::Fullscreen => {
-                let t = fullscreen_transform(mon, effects);
-                (
-                    t.scale,
-                    t.src_local_x,
-                    t.src_local_y,
-                    t.dst_local_x,
-                    t.dst_local_y,
-                    [0.0, 0.0, 0.0, 0.0],
-                )
-            }
             ZoomMode::LocalLens => {
                 let (dest, _src, t) = lens_transform(mon, effects);
                 (
@@ -197,6 +185,13 @@ impl CompositeUniforms {
                 (0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0)
             };
 
+        let zoom_open = if effects.zoom_mode == ZoomMode::LocalLens {
+            effects.zoom_open_progress.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let chrome_state = if !effects.zoom_locked { 1.0 } else { 0.0 };
+
         Self {
             output_and_mon: [ow, oh, mon_w, mon_h],
             viewport_rect: [vp_x, vp_y, vp_w, vp_h],
@@ -204,7 +199,7 @@ impl CompositeUniforms {
             flags: [zoom_mode_u, lens_shape_u, u32::from(has_bg), bitflags],
             zoom_transform: [zt_scale, zt_sx, zt_sy, zt_dx],
             zoom_extra: [zt_dy, bg_x, bg_y, bg_w],
-            bg_extra: [bg_h, 0.0, 0.0, 0.0],
+            bg_extra: [bg_h, zoom_open, chrome_state, 0.0],
             lens_rect: lens_arr,
             spotlight_geom: [sp_cx, sp_cy, sp_rx, sp_ry],
             spotlight_params: [sp_mode, sp_opacity, sp_feather, sp_selecting],

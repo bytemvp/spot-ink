@@ -1,5 +1,6 @@
 use crate::state::MonitorInfo;
 use windows::core::{Interface, Result};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap1, ID2D1DeviceContext, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1,
@@ -149,10 +150,51 @@ impl DxgiDesktopCapturer {
         }
     }
 
+    /// True when the frame only changed inside `ignore` (output-local coordinates) and carried
+    /// no move rects, i.e. it was most likely caused by our own live output window.
+    fn frame_only_dirty_inside(&self, info: &DXGI_OUTDUPL_FRAME_INFO, ignore: RECT) -> bool {
+        if info.TotalMetadataBufferSize == 0 {
+            return false;
+        }
+        unsafe {
+            let mut move_required = 0u32;
+            let _ = self
+                .duplication
+                .GetFrameMoveRects(0, std::ptr::null_mut(), &mut move_required);
+            if move_required != 0 {
+                return false;
+            }
+            let mut required = 0u32;
+            let _ = self
+                .duplication
+                .GetFrameDirtyRects(0, std::ptr::null_mut(), &mut required);
+            let count = required as usize / std::mem::size_of::<RECT>();
+            if count == 0 {
+                return false;
+            }
+            let mut rects = vec![RECT::default(); count];
+            let buf_size = (count * std::mem::size_of::<RECT>()) as u32;
+            if self
+                .duplication
+                .GetFrameDirtyRects(buf_size, rects.as_mut_ptr(), &mut required)
+                .is_err()
+            {
+                return false;
+            }
+            rects.iter().all(|r| {
+                r.left >= ignore.left
+                    && r.top >= ignore.top
+                    && r.right <= ignore.right
+                    && r.bottom <= ignore.bottom
+            })
+        }
+    }
+
     pub fn acquire_frame(
         &mut self,
         d3d_context: &ID3D11DeviceContext,
         timeout_ms: u32,
+        ignore_dirty_inside: Option<RECT>,
     ) -> DxgiAcquireResult {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -163,7 +205,13 @@ impl DxgiDesktopCapturer {
             {
                 Ok(()) => {
                     let mut result = DxgiAcquireResult::NoChange;
-                    if !self.has_frame || info.LastPresentTime != 0 || info.AccumulatedFrames > 0 {
+                    let self_induced = self.has_frame
+                        && ignore_dirty_inside
+                            .map(|r| self.frame_only_dirty_inside(&info, r))
+                            .unwrap_or(false);
+                    if !self_induced
+                        && (!self.has_frame || info.LastPresentTime != 0 || info.AccumulatedFrames > 0)
+                    {
                         if let Some(res) = resource {
                             if let Ok(src_tex) = res.cast::<ID3D11Texture2D>() {
                                 let mut src_desc = D3D11_TEXTURE2D_DESC::default();

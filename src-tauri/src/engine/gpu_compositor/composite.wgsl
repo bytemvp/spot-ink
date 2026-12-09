@@ -123,10 +123,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         color = vec4<f32>(0.05, 0.05, 0.07, 1.0);
     }
 
+    let zoom_open = clamp(u.bg_extra.y, 0.0, 1.0);
     var lens_cov = 0.0;
     if (zoom_mode == 1u) {
         let lens_sdf = lens_signed_distance(mpos, 0.0, dpi_scale, lens_shape);
-        lens_cov = 1.0 - smoothstep(-0.75, 0.75, lens_sdf);
+        lens_cov = (1.0 - smoothstep(-0.75, 0.75, lens_sdf)) * zoom_open;
     }
 
     if (has_bg) {
@@ -134,8 +135,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             if (draw_base) {
                 color = over_premul(sample_bg(mpos), color);
             }
-        } else if (zoom_mode == 2u) {
-            color = over_premul(sample_bg(zoomed_pos), color);
         } else if (zoom_mode == 1u) {
             if (draw_base) {
                 color = over_premul(sample_bg(mpos), color);
@@ -182,8 +181,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         var ann = vec4<f32>(0.0, 0.0, 0.0, 0.0);
         if (zoom_mode == 0u) {
             ann = sample_ann(mpos, mon_size);
-        } else if (zoom_mode == 2u) {
-            ann = sample_ann(zoomed_pos, mon_size);
         } else if (zoom_mode == 1u) {
             let ann_1x = sample_ann(mpos, mon_size);
             let ann_zoom = sample_ann(zoomed_pos, mon_size);
@@ -193,20 +190,22 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     // Layer 1b: Local magnifier lens outer chrome
-    if (zoom_mode == 1u) {
+    if (zoom_mode == 1u && zoom_open > 0.005) {
         let chrome_sdf = abs(lens_signed_distance(mpos, 1.5 * dpi_scale, dpi_scale, lens_shape));
-        let outer_half = 2.5 * dpi_scale;
+        let outer_half = 2.25 * dpi_scale;
         let outer_cov = 1.0 - smoothstep(outer_half - 0.7, outer_half + 0.7, chrome_sdf);
         if (outer_cov > 0.001) {
-            let a = 0.55 * outer_cov;
+            let a = 0.42 * outer_cov * zoom_open;
             color = over_premul(vec4<f32>(0.0, 0.0, 0.0, a), color);
         }
 
-        let inner_half = 1.25 * dpi_scale;
+        let inner_half = 1.0 * dpi_scale;
         let inner_cov = 1.0 - smoothstep(inner_half - 0.7, inner_half + 0.7, chrome_sdf);
         if (inner_cov > 0.001) {
-            let a = 0.95 * inner_cov;
-            color = over_premul(vec4<f32>(0.22 * a, 0.74 * a, 0.97 * a, a), color);
+            let follow_tint = u.bg_extra.z > 0.5;
+            let tint_rgb = select(vec3<f32>(0.22, 0.74, 0.97), vec3<f32>(0.18, 0.83, 0.75), follow_tint);
+            let a = 0.88 * inner_cov * zoom_open;
+            color = over_premul(vec4<f32>(tint_rgb * a, a), color);
         }
     }
 

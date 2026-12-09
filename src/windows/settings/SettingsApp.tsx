@@ -23,11 +23,10 @@ const HOTKEY_FIELDS: { action: string; desc: string }[] = [
   { action: "toggle_draw", desc: "切换「标注绘制」与「鼠标穿透」模式" },
   { action: "clear", desc: "一键清屏所有标注" },
   { action: "toggle_toolbar", desc: "显示 / 隐藏悬浮工具条" },
-  { action: "toggle_local_zoom", desc: "开启 / 关闭「局部跟随放大镜」" },
-  { action: "toggle_fullscreen_zoom", desc: "开启 / 关闭「全屏平滑缩放」" },
+  { action: "toggle_local_zoom", desc: "开启 / 关闭「局部浮动放大视窗」" },
   { action: "zoom_in", desc: "增大放大倍率（1.25x–6.0x）" },
   { action: "zoom_out", desc: "减小放大倍率（1.25x–6.0x）" },
-  { action: "toggle_zoom_lock", desc: "锁定 / 解锁放大镜视口位置" },
+  { action: "toggle_zoom_lock", desc: "切换放大视窗「固定 / 跟随光标」" },
   { action: "refresh_zoom_snapshot", desc: "OBS 兼容放大模式下刷新背景画面" },
   { action: "toggle_freeze", desc: "一键定格 / 恢复当前屏幕画面" },
   { action: "toggle_spotlight", desc: "开启 / 关闭聚光灯聚焦" },
@@ -39,8 +38,9 @@ const HOTKEY_FIELDS: { action: string; desc: string }[] = [
 const FIXED_INTERACTIONS = [
   { keys: "1 ~ 7（绘制态）", desc: "快速切换：1画笔 2荧光笔 3直线 4箭头 5矩形 6圆形 7橡皮擦" },
   { keys: "Ctrl + Z / Ctrl + Y", desc: "绘制态内撤销 / 重做" },
-  { keys: "Ctrl / Alt + 鼠标滚轮", desc: "Ctrl 调倍率/半径/线宽；Alt+滚轮 调局部放大镜大小" },
-  { keys: "右键单击 / Esc", desc: "快速退出绘制或取消聚光灯框选，回到鼠标穿透模式" },
+  { keys: "Ctrl / Alt + 鼠标滚轮", desc: "固定放大视窗内直接滚轮调倍率；Ctrl 调倍率/半径/线宽；Alt+滚轮调放大视窗大小" },
+  { keys: "绘制拖拽中右键", desc: "取消当前正在绘制的一笔草稿或视窗拖拽（不退出标注，防误触）" },
+  { keys: "Esc", desc: "取消聚光灯框选（标注与放大视窗统一通过对应组合键或工具条按钮开关，防误触）" },
   { keys: "按住 Shift 拖拽", desc: "矩形变正方形、椭圆变正圆、直线/箭头吸附 45°" },
 ];
 
@@ -460,7 +460,7 @@ export const SettingsApp: React.FC = () => {
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs bg-sky-600 hover:bg-sky-500 text-white"
             >
               <Camera className="w-3.5 h-3.5" />
-              立即截图 (Ctrl+Shift+S)
+              立即截图 ({store.hotkeys.screenshot || "Ctrl+Shift+S"})
             </button>
             <button
               onClick={() => store.openScreenshotFolder()}
@@ -483,7 +483,7 @@ export const SettingsApp: React.FC = () => {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-medium">
             <ZoomIn className="w-4 h-4 text-sky-500 dark:text-sky-400" />
-            <span>放大镜与全屏缩放参数</span>
+            <span>局部浮动放大视窗参数</span>
           </div>
           <span className="text-xs font-mono text-sky-600 dark:text-sky-300">{store.zoom_factor.toFixed(2)}x</span>
         </div>
@@ -521,9 +521,9 @@ export const SettingsApp: React.FC = () => {
 
         <label className="flex items-center justify-between py-1 cursor-pointer">
           <div>
-            <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">锁定放大镜 / 缩放视口位置</div>
+            <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">固定放大视窗位置（关闭则为跟随光标）</div>
             <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              开启后将固定当前放大镜 / 缩放视口位置不再跟随鼠标（也可按 Ctrl+Alt+P 快速切换）
+              默认固定在打开位置，支持直接拖拽移动、拉边角调尺寸与滚轮调倍率；进入标注时也会自动固定以便精准落笔
             </div>
           </div>
           <input
@@ -534,36 +534,68 @@ export const SettingsApp: React.FC = () => {
           />
         </label>
 
-        <div className="space-y-2">
-          <div className="flex justify-between text-xs text-zinc-700 dark:text-zinc-300">
-            <span>局部放大镜视口尺寸（160 – 900 px，也可 Alt+滚轮调节）</span>
-            <span className="font-mono text-zinc-500 dark:text-zinc-400">{Math.round(store.lens_size)} px</span>
+        {store.lens_shape === "rounded_rect" ? (
+          <div className="space-y-2">
+            <div className="flex justify-between text-xs text-zinc-700 dark:text-zinc-300">
+              <span>圆角矩形视窗尺寸（也可直接在屏幕上拖拽四边/四角）</span>
+              <span className="font-mono text-zinc-500 dark:text-zinc-400">
+                {Math.round(store.lens_width)} × {Math.round(store.lens_height)} px
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { w: 360, h: 240, label: "小 (360×240)" },
+                { w: 480, h: 320, label: "标准 (480×320)" },
+                { w: 640, h: 420, label: "大 (640×420)" },
+                { w: 800, h: 520, label: "宽屏 (800×520)" },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  onClick={() => store.setLensDimensions(preset.w, preset.h)}
+                  className={`px-2 py-0.5 rounded text-xs font-mono ${
+                    Math.abs(store.lens_width - preset.w) < 20 &&
+                    Math.abs(store.lens_height - preset.h) < 20
+                      ? "bg-sky-600 text-white"
+                      : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {[280, 380, 500, 640, 780].map((preset) => (
-              <button
-                key={preset}
-                onClick={() => store.setLensSize(preset)}
-                className={`px-2 py-0.5 rounded text-xs font-mono ${
-                  Math.abs(store.lens_size - preset) < 15
-                    ? "bg-sky-600 text-white"
-                    : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                }`}
-              >
-                {preset}px
-              </button>
-            ))}
+        ) : (
+          <div className="space-y-2">
+            <div className="flex justify-between text-xs text-zinc-700 dark:text-zinc-300">
+              <span>圆形放大镜直径（160 – 900 px，也可 Alt+滚轮或拖拽边缘调节）</span>
+              <span className="font-mono text-zinc-500 dark:text-zinc-400">{Math.round(store.lens_size)} px</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[280, 380, 500, 640, 780].map((preset) => (
+                <button
+                  key={preset}
+                  onClick={() => store.setLensSize(preset)}
+                  className={`px-2 py-0.5 rounded text-xs font-mono ${
+                    Math.abs(store.lens_size - preset) < 15
+                      ? "bg-sky-600 text-white"
+                      : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                  }`}
+                >
+                  {preset}px
+                </button>
+              ))}
+            </div>
+            <input
+              type="range"
+              min={160}
+              max={900}
+              step={20}
+              value={store.lens_size}
+              onChange={(e) => store.setLensSize(parseFloat(e.target.value))}
+              className="w-full accent-sky-500"
+            />
           </div>
-          <input
-            type="range"
-            min={160}
-            max={900}
-            step={20}
-            value={store.lens_size}
-            onChange={(e) => store.setLensSize(parseFloat(e.target.value))}
-            className="w-full accent-sky-500"
-          />
-        </div>
+        )}
 
         <div className="flex items-center justify-between pt-1 border-t border-zinc-200 dark:border-white/5">
           <div>
@@ -595,12 +627,12 @@ export const SettingsApp: React.FC = () => {
         </div>
 
         <div className="flex items-center justify-between pt-1">
-          <span className="text-xs text-zinc-700 dark:text-zinc-300">局部放大镜形状</span>
+          <span className="text-xs text-zinc-700 dark:text-zinc-300">放大视窗形状</span>
           <div className="flex gap-1.5">
             {(
               [
+                { id: "rounded_rect", label: "圆角矩形（自由宽高）" },
                 { id: "circle", label: "圆形" },
-                { id: "rounded_rect", label: "圆角矩形" },
               ] as const
             ).map((opt) => (
               <button

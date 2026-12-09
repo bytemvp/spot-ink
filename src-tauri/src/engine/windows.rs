@@ -88,11 +88,12 @@ pub fn set_overlay_click_through(hwnd: HWND, click_through: bool) {
 }
 
 /// Enforces strict topmost window stacking:
-///   ToolbarWindow (top) > SettingsWindow (when visible) > RegionFrameWindow (when visible) > OverlayWindow (bottom).
+///   ToolbarWindow (top) > SettingsWindow (when visible) > RegionFrameWindow (when visible) > LensInteractionWindow (when visible) > OverlayWindow (bottom).
 pub fn enforce_z_order(
     toolbar_hwnd: HWND,
     settings_hwnd: HWND,
     region_frame_hwnd: Option<HWND>,
+    lens_frame_hwnd: Option<HWND>,
     overlay_hwnd: HWND,
 ) {
     unsafe {
@@ -106,6 +107,19 @@ pub fn enforce_z_order(
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
+        }
+        if let Some(lens_frame) = lens_frame_hwnd {
+            if !lens_frame.0.is_null() && IsWindowVisible(lens_frame).as_bool() {
+                let _ = SetWindowPos(
+                    lens_frame,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
         }
         if let Some(frame) = region_frame_hwnd {
             if !frame.0.is_null() && IsWindowVisible(frame).as_bool() {

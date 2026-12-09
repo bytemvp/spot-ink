@@ -49,8 +49,14 @@ fn default_zoom_factor() -> f32 {
 fn default_lens_size() -> f32 {
     380.0
 }
+fn default_lens_width() -> f32 {
+    480.0
+}
+fn default_lens_height() -> f32 {
+    320.0
+}
 fn default_lens_shape() -> LensShape {
-    LensShape::Circle
+    LensShape::RoundedRect
 }
 fn default_spotlight_shape() -> SpotlightShape {
     SpotlightShape::Circle
@@ -95,6 +101,10 @@ pub struct AppConfig {
     pub zoom_factor: f32,
     #[serde(default = "default_lens_size")]
     pub lens_size: f32,
+    #[serde(default = "default_lens_width")]
+    pub lens_width: f32,
+    #[serde(default = "default_lens_height")]
+    pub lens_height: f32,
     #[serde(default = "default_lens_shape")]
     pub lens_shape: LensShape,
     #[serde(default = "default_spotlight_shape")]
@@ -130,6 +140,8 @@ impl Default for AppConfig {
             zoom_capture_mode: default_zoom_capture_mode(),
             zoom_factor: default_zoom_factor(),
             lens_size: default_lens_size(),
+            lens_width: default_lens_width(),
+            lens_height: default_lens_height(),
             lens_shape: default_lens_shape(),
             spotlight_shape: default_spotlight_shape(),
             spotlight_radius: default_spotlight_radius(),
@@ -149,6 +161,8 @@ impl AppConfig {
         self.highlighter_width = self.highlighter_width.clamp(8.0, 48.0);
         self.zoom_factor = self.zoom_factor.clamp(1.25, 6.0);
         self.lens_size = self.lens_size.clamp(160.0, 900.0);
+        self.lens_width = self.lens_width.clamp(160.0, 1200.0);
+        self.lens_height = self.lens_height.clamp(140.0, 900.0);
         self.spotlight_radius = self.spotlight_radius.clamp(50.0, 520.0);
         self.spotlight_opacity = self.spotlight_opacity.clamp(0.15, 0.95);
         self.spotlight_feather = self.spotlight_feather.clamp(0.0, 120.0);

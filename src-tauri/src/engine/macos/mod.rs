@@ -54,7 +54,6 @@ mod runtime {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum StrokeCoordSpace {
         Screen1x,
-        FullscreenZoom,
         LocalLensZoom,
     }
 
@@ -90,6 +89,7 @@ mod runtime {
         latest_window_frame: Mutex<Option<GpuFrame>>,
         bindings: RwLock<Vec<HotkeyBindingEntry>>,
         drawing_or_selecting: std::sync::atomic::AtomicBool,
+        selecting_spotlight: std::sync::atomic::AtomicBool,
         wheel_hook_active: std::sync::atomic::AtomicBool,
     }
 
@@ -186,7 +186,15 @@ mod runtime {
             let alt = (modifiers & 4) != 0;
             let cmd = (modifiers & 8) != 0;
 
-            if keycode == 0x35 && !shift && !ctrl && !alt && !cmd {
+            if keycode == 0x35
+                && !shift
+                && !ctrl
+                && !alt
+                && !cmd
+                && hub
+                    .selecting_spotlight
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
                 let _ = hub.tx.send(MacEvent::DrawingEditHotkey(DrawingHotkey::Escape));
                 return 1;
             }
@@ -471,6 +479,10 @@ mod runtime {
                 self.drawing_mode || self.effects.spotlight_selecting,
                 std::sync::atomic::Ordering::SeqCst,
             );
+            self.hub.selecting_spotlight.store(
+                self.effects.spotlight_selecting,
+                std::sync::atomic::Ordering::SeqCst,
+            );
             self.hub.wheel_hook_active.store(
                 self.effects.needs_wheel_hook() || self.drawing_mode,
                 std::sync::atomic::Ordering::SeqCst,
@@ -481,9 +493,7 @@ mod runtime {
             if self.overlay_handle.is_null() {
                 return;
             }
-            let interactive = self.drawing_mode
-                || self.effects.spotlight_selecting
-                || self.effects.zoom_mode == ZoomMode::Fullscreen;
+            let interactive = self.drawing_mode || self.effects.spotlight_selecting;
             unsafe {
                 spotink_mac_overlay_set_click_through(self.overlay_handle, u8::from(!interactive));
             }
@@ -588,6 +598,8 @@ mod runtime {
             cfg.zoom_capture_mode = self.effects.zoom_capture_mode;
             cfg.zoom_factor = self.effects.target_zoom_factor;
             cfg.lens_size = self.effects.lens_size;
+            cfg.lens_width = self.effects.lens_width;
+            cfg.lens_height = self.effects.lens_height;
             cfg.lens_shape = self.effects.lens_shape;
             cfg.spotlight_shape = self.effects.spotlight_shape;
             cfg.spotlight_radius = self.effects.spotlight_radius;
@@ -614,11 +626,17 @@ mod runtime {
                 ui.annotation_count = self.annotations.len();
                 ui.monitors = self.monitors.clone();
                 ui.active_monitor_id = self.active_monitor_id;
-                ui.zoom_mode = self.effects.zoom_mode;
+                ui.zoom_mode = if self.effects.zoom_closing {
+                    ZoomMode::Off
+                } else {
+                    self.effects.zoom_mode
+                };
                 ui.zoom_capture_mode = self.effects.zoom_capture_mode;
                 ui.zoom_factor = self.effects.target_zoom_factor;
                 ui.zoom_locked = self.effects.zoom_locked;
                 ui.lens_size = self.effects.lens_size;
+                ui.lens_width = self.effects.lens_width;
+                ui.lens_height = self.effects.lens_height;
                 ui.lens_shape = self.effects.lens_shape;
                 ui.freeze_enabled = self.effects.freeze_enabled;
                 ui.spotlight_enabled = self.effects.spotlight_enabled;
@@ -659,6 +677,12 @@ mod runtime {
                 if !self.active_tool.is_drawing_tool() {
                     self.active_tool = ToolKind::Pen;
                 }
+                if self.effects.zoom_mode == ZoomMode::LocalLens
+                    && !self.effects.zoom_closing
+                    && !self.effects.zoom_locked
+                {
+                    self.effects.zoom_locked = true;
+                }
             } else {
                 self.is_dragging = false;
                 self.annotations.cancel_draft();
@@ -674,38 +698,45 @@ mod runtime {
         }
 
         fn set_zoom_mode(&mut self, next: ZoomMode) {
-            if self.effects.zoom_mode == next {
-                return;
-            }
-            self.effects.zoom_mode = next;
-            self.effects.zoom_locked = false;
-            if next != ZoomMode::Off {
-                let mon = self.current_monitor();
-                let mut nx = 0.5f32;
-                let mut ny = 0.5f32;
-                unsafe {
-                    spotink_mac_cursor_norm(
-                        mon.handle_raw as u32,
-                        &mut nx,
-                        &mut ny,
-                    );
-                }
-                self.effects.cursor_norm = (nx, ny);
-                self.effects.lens_norm = (nx, ny);
-                self.effects.focus_norm = (nx, ny);
-                if self.effects.zoom_capture_mode == ZoomCaptureMode::ObsSnapshot {
-                    let snap = self.capture_monitor_once_sync(&mon);
-                    if let Some(c) = self.compositor.as_mut() {
-                        c.set_snapshot_frame(snap.as_ref());
+            match next {
+                ZoomMode::LocalLens => {
+                    if self.effects.zoom_mode == ZoomMode::LocalLens && !self.effects.zoom_closing {
+                        return;
                     }
+                    let mon = self.current_monitor();
+                    let mut nx = 0.5f32;
+                    let mut ny = 0.5f32;
+                    unsafe {
+                        spotink_mac_cursor_norm(
+                            mon.handle_raw as u32,
+                            &mut nx,
+                            &mut ny,
+                        );
+                    }
+                    self.effects.open_zoom((nx, ny));
+                    if self.effects.zoom_capture_mode == ZoomCaptureMode::ObsSnapshot {
+                        let snap = self.capture_monitor_once_sync(&mon);
+                        if let Some(c) = self.compositor.as_mut() {
+                            c.set_snapshot_frame(snap.as_ref());
+                        }
+                    }
+                    self.sync_display_capturer();
+                    self.update_hub_flags();
+                    self.sync_overlay_click_through_and_exclude();
+                    self.render_pending = true;
+                    self.live_output_dirty = true;
+                    self.sync_ui();
+                }
+                ZoomMode::Off => {
+                    if self.effects.zoom_mode == ZoomMode::Off || self.effects.zoom_closing {
+                        return;
+                    }
+                    self.effects.request_close_zoom();
+                    self.render_pending = true;
+                    self.live_output_dirty = true;
+                    self.sync_ui();
                 }
             }
-            self.sync_display_capturer();
-            self.update_hub_flags();
-            self.sync_overlay_click_through_and_exclude();
-            self.render_pending = true;
-            self.live_output_dirty = true;
-            self.sync_ui();
         }
 
         fn set_freeze(&mut self, enabled: bool) {
@@ -982,10 +1013,6 @@ mod runtime {
         fn desktop_point_from_visual(&self, vx: f32, vy: f32, mon: &MonitorInfo) -> (f32, f32) {
             match self.stroke_space {
                 StrokeCoordSpace::Screen1x => (vx, vy),
-                StrokeCoordSpace::FullscreenZoom => {
-                    let t = crate::engine::effects::fullscreen_transform(mon, &self.effects);
-                    t.visual_to_desktop(vx, vy)
-                }
                 StrokeCoordSpace::LocalLensZoom => {
                     let (_dest, _src, t) = lens_transform(mon, &self.effects);
                     t.visual_to_desktop(vx, vy)
@@ -996,8 +1023,10 @@ mod runtime {
         fn choose_stroke_space(&self, vx: f32, vy: f32, mon: &MonitorInfo) -> StrokeCoordSpace {
             match self.effects.zoom_mode {
                 ZoomMode::Off => StrokeCoordSpace::Screen1x,
-                ZoomMode::Fullscreen => StrokeCoordSpace::FullscreenZoom,
                 ZoomMode::LocalLens => {
+                    if self.effects.zoom_closing {
+                        return StrokeCoordSpace::Screen1x;
+                    }
                     let (dest, _, _) = lens_transform(mon, &self.effects);
                     if is_visual_point_in_lens(dest, self.effects.lens_shape, vx, vy) {
                         StrokeCoordSpace::LocalLensZoom
@@ -1030,23 +1059,33 @@ mod runtime {
                     if !self.drawing_mode {
                         return;
                     }
+                    if self.effects.zoom_mode == ZoomMode::LocalLens && !self.effects.zoom_locked {
+                        self.effects.zoom_locked = true;
+                        self.effects.current_zoom_factor = self.effects.target_zoom_factor;
+                        self.sync_ui();
+                    }
                     self.is_dragging = true;
                     self.stroke_space = self.choose_stroke_space(vx, vy, &mon);
                     let (dx, dy) = self.desktop_point_from_visual(vx, vy, &mon);
                     let pt = NormPoint::from_px(dx, dy, mon_w, mon_h);
+                    let zoom_div = match self.stroke_space {
+                        StrokeCoordSpace::Screen1x => 1.0,
+                        StrokeCoordSpace::LocalLensZoom => self.effects.current_zoom_factor.max(1.0),
+                    };
                     if self.active_tool == ToolKind::Eraser {
-                        if self.annotations.erase_at(pt, 14.0 * mon.dpi_scale, mon_w, mon_h) {
+                        if self.annotations.erase_at(pt, (14.0 * mon.dpi_scale) / zoom_div, mon_w, mon_h) {
                             self.render_pending = true;
                             self.live_output_dirty = true;
                             self.sync_ui();
                         }
                     } else {
                         let color = parse_hex_color(&self.color_hex);
-                        let width = if self.active_tool == ToolKind::Highlighter {
+                        let base_width = if self.active_tool == ToolKind::Highlighter {
                             self.highlighter_width
                         } else {
                             self.stroke_width
                         };
+                        let width = (base_width / zoom_div).max(0.8);
                         self.annotations.begin_stroke(self.active_tool, pt, color, width);
                         self.render_pending = true;
                     }
@@ -1117,8 +1156,10 @@ mod runtime {
                         self.sync_overlay_click_through_and_exclude();
                         self.render_pending = true;
                         self.sync_ui();
-                    } else if self.drawing_mode {
-                        self.set_drawing_mode(false);
+                    } else if self.is_dragging {
+                        self.is_dragging = false;
+                        self.annotations.cancel_draft();
+                        self.render_pending = true;
                     }
                 }
                 4 => {
@@ -1177,18 +1218,10 @@ mod runtime {
                     }
                 }
                 "toggle_local_zoom" => {
-                    let next = if self.effects.zoom_mode == ZoomMode::LocalLens {
+                    let next = if self.effects.zoom_mode == ZoomMode::LocalLens && !self.effects.zoom_closing {
                         ZoomMode::Off
                     } else {
                         ZoomMode::LocalLens
-                    };
-                    self.set_zoom_mode(next);
-                }
-                "toggle_fullscreen_zoom" => {
-                    let next = if self.effects.zoom_mode == ZoomMode::Fullscreen {
-                        ZoomMode::Off
-                    } else {
-                        ZoomMode::Fullscreen
                     };
                     self.set_zoom_mode(next);
                 }
@@ -1391,6 +1424,14 @@ mod runtime {
                         self.live_output_dirty = true;
                         self.sync_ui();
                     }
+                }
+                EngineCommand::SetLensDimensions(w, h) => {
+                    self.effects.lens_width = w.clamp(160.0, 1200.0);
+                    self.effects.lens_height = h.clamp(140.0, 900.0);
+                    self.persist_config();
+                    self.render_pending = true;
+                    self.live_output_dirty = true;
+                    self.sync_ui();
                 }
                 EngineCommand::SetLensShape(shape) => {
                     self.effects.lens_shape = shape;
@@ -1600,6 +1641,8 @@ mod runtime {
                     self.effects.target_zoom_factor = cfg.zoom_factor;
                     self.effects.current_zoom_factor = cfg.zoom_factor;
                     self.effects.lens_size = cfg.lens_size;
+                    self.effects.lens_width = cfg.lens_width;
+                    self.effects.lens_height = cfg.lens_height;
                     self.effects.lens_shape = cfg.lens_shape;
                     self.effects.spotlight_shape = cfg.spotlight_shape;
                     self.effects.spotlight_radius = cfg.spotlight_radius;
@@ -1748,11 +1791,20 @@ mod runtime {
                         &mut ny,
                     );
                 }
-                if self.effects.step_animation(nx, ny, dt, self.is_dragging) {
+                let step = self.effects.step_animation(nx, ny, dt, self.is_dragging);
+                if step.dirty {
                     self.render_pending = true;
                     if self.live_share_mode != LiveShareMode::Off {
                         self.live_output_dirty = true;
                     }
+                }
+                if step.zoom_closed {
+                    self.sync_display_capturer();
+                    self.update_hub_flags();
+                    self.sync_overlay_click_through_and_exclude();
+                    self.render_pending = true;
+                    self.live_output_dirty = true;
+                    self.sync_ui();
                 }
             }
 
@@ -1825,6 +1877,8 @@ mod runtime {
         effects.target_zoom_factor = cfg.zoom_factor;
         effects.current_zoom_factor = cfg.zoom_factor;
         effects.lens_size = cfg.lens_size;
+        effects.lens_width = cfg.lens_width;
+        effects.lens_height = cfg.lens_height;
         effects.lens_shape = cfg.lens_shape;
         effects.spotlight_shape = cfg.spotlight_shape;
         effects.spotlight_radius = cfg.spotlight_radius;
@@ -1837,6 +1891,7 @@ mod runtime {
             latest_window_frame: Mutex::new(None),
             bindings: RwLock::new(rebuild_binding_entries(&cfg.hotkeys)),
             drawing_or_selecting: std::sync::atomic::AtomicBool::new(false),
+            selecting_spotlight: std::sync::atomic::AtomicBool::new(false),
             wheel_hook_active: std::sync::atomic::AtomicBool::new(false),
         });
 
@@ -1988,8 +2043,6 @@ mod runtime {
                                             runtime.sync_overlay_click_through_and_exclude();
                                             runtime.render_pending = true;
                                             runtime.sync_ui();
-                                        } else if runtime.drawing_mode {
-                                            runtime.set_drawing_mode(false);
                                         }
                                     }
                                     DrawingHotkey::Tool(idx) => {

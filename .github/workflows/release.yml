@@ -236,6 +236,9 @@ jobs:
     needs: [build-windows, build-macos, build-linux]
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
@@ -262,24 +265,55 @@ jobs:
           name: spotink-all-platforms
           path: release-assets/*
 
+      - name: Generate release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, textwrap
+          tag = os.environ.get("GITHUB_REF_NAME", "").strip()
+          ver = tag.lstrip("v")
+          changelog_path = "CHANGELOG.md"
+          extracted = ""
+          if os.path.exists(changelog_path) and tag:
+              text = open(changelog_path, "r", encoding="utf-8").read()
+              pat = re.compile(
+                  rf"^##\s+\[(?:v?{re.escape(ver)})\]\s*(?:-.*)?\n([\s\S]*?)(?=^##\s+\[|\Z)",
+                  re.MULTILINE,
+              )
+              m = pat.search(text)
+              if m:
+                  extracted = m.group(1).strip()
+
+          downloads = textwrap.dedent("""\
+              ## SpotInk · 划重点 Cross-Platform Downloads
+
+              - **Windows (x64)**: NSIS Installer (`*-setup.exe`) & Portable ZIP (`*-win64-portable.zip`)
+              - **macOS 12.3+ (Apple Silicon & Intel)**: `*_aarch64.dmg` (M-series) / `*_x64.dmg` (Intel)
+                - **First Launch Note (ad-hoc unsigned build)**: After dragging `SpotInk.app` into `/Applications`, run once if macOS reports damaged/unidentified developer:
+                  ```bash
+                  xattr -cr /Applications/SpotInk.app
+                  ```
+                - Grant **Screen Recording** and **Accessibility** permissions under *System Settings -> Privacy & Security* (guided inside SpotInk Settings).
+              - **Linux (x86_64)**: `.AppImage`, `.deb` (Debian/Ubuntu), `.rpm` (Fedora/openSUSE)
+                - Full 100% feature parity on **X11** (`XShape` / `XShm` / `XComposite`); **Wayland** sessions run with compositor-aware adaptation.
+
+              Verify checksums with `SHA256SUMS.txt`.
+          """).strip()
+
+          parts = []
+          if extracted:
+              parts.append(f"## What's Changed in {tag}\n\n{extracted}")
+          parts.append(downloads)
+          open("release-body.md", "w", encoding="utf-8").write("\n\n---\n\n".join(parts) + "\n")
+          PY
+          cat release-body.md
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           draft: ${{ inputs.draft || false }}
           generate_release_notes: true
-          body: |
-            ## SpotInk · 划重点 Cross-Platform Downloads
-
-            - **Windows (x64)**: NSIS Installer (`*-setup.exe`) & Portable ZIP (`*-win64-portable.zip`)
-            - **macOS 12.3+ (Apple Silicon & Intel)**: `*_aarch64.dmg` (M-series) / `*_x64.dmg` (Intel)
-              - **First Launch Note (ad-hoc unsigned build)**: After dragging `SpotInk.app` into `/Applications`, run once if macOS reports damaged/unidentified developer:
-                ```bash
-                xattr -cr /Applications/SpotInk.app
-                ```
-              - Grant **Screen Recording** and **Accessibility** permissions under *System Settings -> Privacy & Security* (guided inside SpotInk Settings).
-            - **Linux (x86_64)**: `.AppImage`, `.deb` (Debian/Ubuntu), `.rpm` (Fedora/openSUSE)
-              - Full 100% feature parity on **X11** (`XShape` / `XShm` / `XComposite`); **Wayland** sessions run with compositor-aware adaptation.
-
-            Verify checksums with `SHA256SUMS.txt`.
+          body_path: release-body.md
           files: release-assets/*

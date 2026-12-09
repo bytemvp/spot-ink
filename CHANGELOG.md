@@ -3,6 +3,24 @@
 All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
 所有对 **SpotInk · 划重点** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
 
+## [v0.3.1] - 2026-12-09
+
+### Changed / 变更
+- **EN**: Redesigned the magnifier into a unified **floating magnifier viewport** (`RoundedRect` free-aspect default with `Circle` toggle): opens fixed at the cursor with smooth `1.0x ↔ target` scale/fade animation, supports solid-glass drag/8-edge resize/direct-wheel zoom in browse mode, optional cursor-follow mode, state-tinted border, and transient DirectWrite magnification badge.
+- **中文**：重构放大镜为统一的**局部浮动放大视窗**（默认自由宽高圆角矩形、支持切换圆形）：开启时在光标处以 `1.0x ↔ 目标倍率` 平滑弹出并默认固定，浏览态支持实体玻璃拖拽移位、四边四角缩放与直接滚轮调倍率，支持按需切换跟随光标，配备状态色细边框与瞬态角标倍率提示。
+- **EN**: Improved **Magnifier + Annotation** synergy and unified anti-misclick exit policy: entering drawing auto-locks follow mode, strokes inside the lens scale cleanly by zoom factor into 1x desktop coordinates, dragging lens borders/top grip adjusts the viewport mid-drawing, and right-click / `Esc` no longer exit drawing or close the magnifier (toggle exclusively via hotkeys or toolbar buttons).
+- **中文**：打通**放大镜 × 标注**双向协同并统一防误触退出策略：进入标注自动固定跟随视窗，镜内笔触按倍率细化并映射回 1x 坐标，标注态拖拽镜框边角/顶部微把手可随时调整视窗；全局统一右键与 `Esc` 不退出标注也不关闭放大视窗，仅通过对应组合键或工具条按钮开关。
+- **EN**: Rebuilt the floating toolbar into a **single-row left-anchored capsule** with zero-flicker rightward expand / leftward retract animations, automatic monitor-edge clamping, and dynamic custom hotkey tooltips across the toolbar and Settings.
+- **中文**：重做悬浮工具条为**单行左端锚定胶囊**，展开前先原子扩容（靠屏边自动避让防溢出）并配合零闪烁阻尼向右展开/向左收回动效；工具条与设置页提示文案同步动态展示自定义快捷键。
+
+### Improved / 优化
+- **EN**: Added self-induced dirty-rect suppression for `LiveOutputWindow` under DXGI desktop duplication, capped `PrintWindow` capture at 30fps, and trimmed idle GPU memory (`IDXGIDevice3::Trim`).
+- **中文**：新增 DXGI 桌面采集对直播输出窗自身脏区的过滤防回环，将单窗 `PrintWindow` 采集稳定限制在 30fps，并在闲置时自动调用 `IDXGIDevice3::Trim` 释放 GPU 显存。
+
+### CI / 发版流水线
+- **EN**: Updated `.github/workflows/release.yml` to extract the matching version section from `CHANGELOG.md` and prepend it to the GitHub Release body.
+- **中文**：修复 `.github/workflows/release.yml` 发版流程，自动从 `CHANGELOG.md` 提取对应版本更新日志并展示在 GitHub Release 正文中。
+
 ## [v0.3.0] - 2026-12-08
 
 ### Added / 新增

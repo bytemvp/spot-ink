@@ -11,7 +11,7 @@ export type ToolKind =
   | "ellipse"
   | "eraser";
 
-export type ZoomMode = "off" | "local_lens" | "fullscreen";
+export type ZoomMode = "off" | "local_lens";
 export type ZoomCaptureMode = "live_dxgi" | "obs_snapshot";
 export type LensShape = "circle" | "rounded_rect";
 export type SpotlightShape = "circle" | "rect";
@@ -69,6 +69,8 @@ export interface UiStateSnapshot {
   zoom_factor: number;
   zoom_locked: boolean;
   lens_size: number;
+  lens_width: number;
+  lens_height: number;
   lens_shape: LensShape;
   freeze_enabled: boolean;
   spotlight_enabled: boolean;
@@ -135,7 +137,16 @@ export const api = {
   setZoomLocked: (locked: boolean) => invoke<void>("set_zoom_locked", { locked }),
   setLensSize: (size: number) => invoke<void>("set_lens_size", { size }),
   stepLensSize: (delta: number) => invoke<void>("step_lens_size", { delta }),
+  setLensDimensions: (width: number, height: number) =>
+    invoke<void>("set_lens_dimensions", { width, height }),
   setLensShape: (shape: LensShape) => invoke<void>("set_lens_shape", { shape }),
+  resizeToolbarAnchored: (width: number, height: number, shiftX: number, shiftY: number) =>
+    invoke<{ flip_vertical: boolean; flip_horizontal: boolean }>("resize_toolbar_anchored", {
+      width,
+      height,
+      shiftX,
+      shiftY,
+    }),
   setFreeze: (enabled: boolean) => invoke<void>("set_freeze", { enabled }),
   setSpotlightEnabled: (enabled: boolean) => invoke<void>("set_spotlight_enabled", { enabled }),
   setSpotlightShape: (shape: SpotlightShape) => invoke<void>("set_spotlight_shape", { shape }),

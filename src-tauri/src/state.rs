@@ -2,9 +2,10 @@ use crate::config::settings::{query_launch_at_startup, AppConfig};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 #[cfg(target_os = "windows")]
@@ -22,6 +23,9 @@ pub const WM_APP_REGION_CHANGED: u32 = WM_APP + 3;
 /// Custom Win32 message posted when the user closes the LiveOutputWindow directly.
 #[cfg(target_os = "windows")]
 pub const WM_APP_LIVE_OUTPUT_CLOSED: u32 = WM_APP + 4;
+/// Custom Win32 message posted when the fixed magnifier interaction proxy updates hover/drag state.
+#[cfg(target_os = "windows")]
+pub const WM_APP_LENS_INTERACT: u32 = WM_APP + 5;
 
 pub fn current_platform() -> &'static str {
     #[cfg(target_os = "windows")]
@@ -97,7 +101,6 @@ pub fn default_platform_permissions() -> (bool, bool, Option<String>) {
 pub enum ZoomMode {
     Off,
     LocalLens,
-    Fullscreen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +257,8 @@ pub struct UiStateSnapshot {
     pub zoom_factor: f32,
     pub zoom_locked: bool,
     pub lens_size: f32,
+    pub lens_width: f32,
+    pub lens_height: f32,
     pub lens_shape: LensShape,
     pub freeze_enabled: bool,
     pub spotlight_enabled: bool,
@@ -310,9 +315,11 @@ impl Default for UiStateSnapshot {
             zoom_mode: ZoomMode::Off,
             zoom_capture_mode: ZoomCaptureMode::LiveDxgi,
             zoom_factor: 2.5,
-            zoom_locked: false,
+            zoom_locked: true,
             lens_size: 380.0,
-            lens_shape: LensShape::Circle,
+            lens_width: 480.0,
+            lens_height: 320.0,
+            lens_shape: LensShape::RoundedRect,
             freeze_enabled: false,
             spotlight_enabled: false,
             spotlight_shape: SpotlightShape::Circle,
@@ -371,6 +378,7 @@ pub enum EngineCommand {
     SetZoomLocked(bool),
     SetLensSize(f32),
     StepLensSize(f32),
+    SetLensDimensions(f32, f32),
     SetLensShape(LensShape),
     SetFreeze(bool),
     SetSpotlightEnabled(bool),
@@ -407,6 +415,7 @@ pub struct SharedAppState {
     toolbar_hwnd: AtomicIsize,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     settings_hwnd: AtomicIsize,
+    suppress_pos_until_ms: AtomicU64,
 }
 
 impl SharedAppState {
@@ -427,6 +436,8 @@ impl SharedAppState {
             zoom_capture_mode: cfg.zoom_capture_mode,
             zoom_factor: cfg.zoom_factor,
             lens_size: cfg.lens_size,
+            lens_width: cfg.lens_width,
+            lens_height: cfg.lens_height,
             lens_shape: cfg.lens_shape,
             spotlight_shape: cfg.spotlight_shape,
             spotlight_radius: cfg.spotlight_radius,
@@ -449,6 +460,7 @@ impl SharedAppState {
             overlay_hwnd: AtomicIsize::new(0),
             toolbar_hwnd: AtomicIsize::new(0),
             settings_hwnd: AtomicIsize::new(0),
+            suppress_pos_until_ms: AtomicU64::new(0),
         }
     }
 
@@ -484,6 +496,23 @@ impl SharedAppState {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn settings_hwnd(&self) -> isize {
         self.settings_hwnd.load(Ordering::SeqCst)
+    }
+
+    pub fn suppress_pos_save_for_ms(&self, duration_ms: u64) {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        self.suppress_pos_until_ms
+            .store(now_ms.saturating_add(duration_ms), Ordering::SeqCst);
+    }
+
+    pub fn is_pos_save_suppressed(&self) -> bool {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        now_ms < self.suppress_pos_until_ms.load(Ordering::SeqCst)
     }
 
     pub fn send_cmd(&self, cmd: EngineCommand) {

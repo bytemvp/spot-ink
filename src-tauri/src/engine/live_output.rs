@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    GetWindowLongPtrW, IsIconic, PostMessageW, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
+    GetWindowLongPtrW, GetWindowRect, IsIconic, PostMessageW, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HWND_BOTTOM, HWND_NOTOPMOST,
     LR_DEFAULTCOLOR, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_RESTORE,
     SW_SHOWNOACTIVATE, WM_CLOSE, WM_CREATE, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
@@ -233,6 +233,21 @@ impl LiveOutputWindow {
         }
     }
 
+    /// Screen-space rectangle of the visible output window (None when hidden or minimized).
+    pub fn screen_rect(&self) -> Option<RECT> {
+        if !self.visible {
+            return None;
+        }
+        unsafe {
+            if IsIconic(self.hwnd).as_bool() {
+                return None;
+            }
+            let mut rc = RECT::default();
+            GetWindowRect(self.hwnd, &mut rc).ok()?;
+            Some(rc)
+        }
+    }
+
     pub fn send_to_bottom(&self) {
         unsafe {
             let _ = SetWindowPos(
@@ -289,6 +304,7 @@ impl LiveOutputWindow {
                 Some(source_rect_local),
                 use_window_bitmap,
                 true,
+                false,
                 engine,
                 effects,
                 mon,

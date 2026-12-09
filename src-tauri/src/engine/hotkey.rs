@@ -25,8 +25,6 @@ pub const HK_TOGGLE_TOOLBAR: i32 = 1003;
 #[cfg(target_os = "windows")]
 pub const HK_TOGGLE_LOCAL_ZOOM: i32 = 1004;
 #[cfg(target_os = "windows")]
-pub const HK_TOGGLE_FULLSCREEN_ZOOM: i32 = 1005;
-#[cfg(target_os = "windows")]
 pub const HK_TOGGLE_FREEZE: i32 = 1006;
 #[cfg(target_os = "windows")]
 pub const HK_TOGGLE_SPOTLIGHT: i32 = 1007;
@@ -99,12 +97,6 @@ pub const HOTKEY_ACTIONS: &[HotkeyActionMeta] = &[
         id: HK_TOGGLE_LOCAL_ZOOM,
         action: "toggle_local_zoom",
         default_combo: "Ctrl+Shift+Z",
-    },
-    HotkeyActionMeta {
-        #[cfg(target_os = "windows")]
-        id: HK_TOGGLE_FULLSCREEN_ZOOM,
-        action: "toggle_fullscreen_zoom",
-        default_combo: "Ctrl+Alt+Z",
     },
     HotkeyActionMeta {
         #[cfg(target_os = "windows")]
@@ -355,6 +347,61 @@ pub fn validate_hotkey_change(
 static WHEEL_HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
 #[cfg(target_os = "windows")]
 static WHEEL_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
+#[cfg(target_os = "windows")]
+static LENS_DIRECT_WHEEL_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "windows")]
+static LENS_BOUNDS_IS_CIRCLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "windows")]
+static LENS_BOUNDS_LEFT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+#[cfg(target_os = "windows")]
+static LENS_BOUNDS_TOP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+#[cfg(target_os = "windows")]
+static LENS_BOUNDS_RIGHT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+#[cfg(target_os = "windows")]
+static LENS_BOUNDS_BOTTOM: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(target_os = "windows")]
+pub fn update_lens_direct_wheel_bounds(
+    active: bool,
+    is_circle: bool,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+) {
+    LENS_DIRECT_WHEEL_ACTIVE.store(active, Ordering::SeqCst);
+    LENS_BOUNDS_IS_CIRCLE.store(is_circle, Ordering::SeqCst);
+    LENS_BOUNDS_LEFT.store(left, Ordering::SeqCst);
+    LENS_BOUNDS_TOP.store(top, Ordering::SeqCst);
+    LENS_BOUNDS_RIGHT.store(right, Ordering::SeqCst);
+    LENS_BOUNDS_BOTTOM.store(bottom, Ordering::SeqCst);
+}
+
+#[cfg(target_os = "windows")]
+fn is_point_in_lens_direct_wheel(x: i32, y: i32) -> bool {
+    if !LENS_DIRECT_WHEEL_ACTIVE.load(Ordering::SeqCst) {
+        return false;
+    }
+    let left = LENS_BOUNDS_LEFT.load(Ordering::SeqCst);
+    let top = LENS_BOUNDS_TOP.load(Ordering::SeqCst);
+    let right = LENS_BOUNDS_RIGHT.load(Ordering::SeqCst);
+    let bottom = LENS_BOUNDS_BOTTOM.load(Ordering::SeqCst);
+    if x < left || x > right || y < top || y > bottom {
+        return false;
+    }
+    if LENS_BOUNDS_IS_CIRCLE.load(Ordering::SeqCst) {
+        let cx = (left + right) as f32 * 0.5;
+        let cy = (top + bottom) as f32 * 0.5;
+        let rx = ((right - left) as f32 * 0.5).max(1.0);
+        let ry = ((bottom - top) as f32 * 0.5).max(1.0);
+        let nx = (x as f32 - cx) / rx;
+        let ny = (y as f32 - cy) / ry;
+        return nx * nx + ny * ny <= 1.0;
+    }
+    true
+}
 
 /// Registers all global hotkeys from `bindings` and returns any OS-level conflicts (`action -> msg`).
 #[cfg(target_os = "windows")]
@@ -402,7 +449,6 @@ pub fn register_drawing_hotkeys(hwnd: HWND) {
         let none = HOT_KEY_MODIFIERS(0) | MOD_NOREPEAT;
         let _ = RegisterHotKey(hwnd, HK_UNDO, ctrl, b'Z' as u32);
         let _ = RegisterHotKey(hwnd, HK_REDO, ctrl, b'Y' as u32);
-        let _ = RegisterHotKey(hwnd, HK_ESC, none, VK_ESCAPE.0 as u32);
         for (idx, vk) in (b'1'..=b'7').enumerate() {
             let _ = RegisterHotKey(hwnd, HK_TOOL_1 + idx as i32, none, vk as u32);
         }
@@ -414,7 +460,6 @@ pub fn unregister_drawing_hotkeys(hwnd: HWND) {
     unsafe {
         let _ = UnregisterHotKey(hwnd, HK_UNDO);
         let _ = UnregisterHotKey(hwnd, HK_REDO);
-        let _ = UnregisterHotKey(hwnd, HK_ESC);
         for idx in 0..7 {
             let _ = UnregisterHotKey(hwnd, HK_TOOL_1 + idx);
         }
@@ -472,10 +517,12 @@ unsafe extern "system" fn low_level_mouse_proc(
     if ncode >= 0 && wparam.0 as u32 == WM_MOUSEWHEEL {
         let ctrl_held = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
         let alt_held = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
-        if ctrl_held || alt_held {
+        let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+        let direct_lens_wheel =
+            !ctrl_held && !alt_held && is_point_in_lens_direct_wheel(info.pt.x, info.pt.y);
+        if ctrl_held || alt_held || direct_lens_wheel {
             let target = WHEEL_TARGET_HWND.load(Ordering::SeqCst);
             if target != 0 {
-                let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
                 let raw_delta = (info.mouseData >> 16) as u16 as i16;
                 let delta_steps = if raw_delta > 0 {
                     (raw_delta / 120).max(1)

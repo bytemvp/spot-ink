@@ -3,10 +3,10 @@ use crate::engine::capture::CapturedFrame;
 use crate::engine::dxgi_capture::{
     find_adapter_and_output_for_monitor, DxgiAcquireResult, DxgiDesktopCapturer,
 };
-use crate::engine::effects::{fullscreen_transform, lens_transform, EffectState, NormRect};
+use crate::engine::effects::{lens_transform, EffectState, NormRect};
 use crate::state::{ColorRgba, LensShape, MonitorInfo, SpotlightShape, ZoomMode};
 use std::mem::ManuallyDrop;
-use windows::core::{Interface, Result};
+use windows::core::{w, Interface, Result, HSTRING};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -20,11 +20,17 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
     D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_COMBINE_MODE_EXCLUDE,
-    D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_GAMMA_2_2, D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND,
-    D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_OPTIONS,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
@@ -123,6 +129,7 @@ pub struct OverlayRenderer {
     _dcomp_target: IDCompositionTarget,
     _dcomp_visual: IDCompositionVisual,
     stroke_style: ID2D1StrokeStyle,
+    badge_text_format: IDWriteTextFormat,
     target_bitmap: Option<ID2D1Bitmap1>,
     frozen_bitmap: Option<ID2D1Bitmap1>,
     snapshot_bitmap: Option<(u32, u32, ID2D1Bitmap1)>,
@@ -238,6 +245,18 @@ impl OverlayRenderer {
                 dashOffset: 0.0,
             };
             let stroke_style = ID2D1Factory::CreateStrokeStyle(&d2d_factory, &stroke_props, None)?;
+            let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let badge_text_format = dwrite_factory.CreateTextFormat(
+                w!("Segoe UI"),
+                None,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                11.5,
+                w!(""),
+            )?;
+            let _ = badge_text_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = badge_text_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
             let mut renderer = Self {
                 d3d_device,
@@ -250,6 +269,7 @@ impl OverlayRenderer {
                 _dcomp_target: dcomp_target,
                 _dcomp_visual: dcomp_visual,
                 stroke_style,
+                badge_text_format,
                 target_bitmap: None,
                 frozen_bitmap: None,
                 snapshot_bitmap: None,
@@ -396,6 +416,21 @@ impl OverlayRenderer {
         self.dxgi_capturer = None;
     }
 
+    /// Asks the driver to release cached GPU memory (call when idle).
+    pub fn trim_gpu_memory(&self) {
+        unsafe {
+            self.d2d_context.SetTarget(None);
+            self.d3d_context.ClearState();
+            self.d3d_context.Flush();
+            if let Ok(dev3) = self.d3d_device.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>() {
+                dev3.Trim();
+            }
+            if let Some(bmp) = self.target_bitmap.as_ref() {
+                self.d2d_context.SetTarget(bmp);
+            }
+        }
+    }
+
     pub fn has_dxgi_frame(&self) -> bool {
         self.dxgi_capturer
             .as_ref()
@@ -403,18 +438,23 @@ impl OverlayRenderer {
             .is_some()
     }
 
-    pub fn poll_dxgi_frame(&mut self, mon: &MonitorInfo, timeout_ms: u32) -> DxgiPollResult {
+    pub fn poll_dxgi_frame(
+        &mut self,
+        mon: &MonitorInfo,
+        timeout_ms: u32,
+        ignore_dirty_inside: Option<windows::Win32::Foundation::RECT>,
+    ) -> DxgiPollResult {
         let Some(cap) = self.dxgi_capturer.as_mut() else {
             return DxgiPollResult::Unavailable;
         };
-        match cap.acquire_frame(&self.d3d_context, timeout_ms) {
+        match cap.acquire_frame(&self.d3d_context, timeout_ms, ignore_dirty_inside) {
             DxgiAcquireResult::Updated => DxgiPollResult::Updated,
             DxgiAcquireResult::NoChange => DxgiPollResult::NoChange,
             DxgiAcquireResult::AccessLost => {
                 self.dxgi_capturer = None;
                 match DxgiDesktopCapturer::new(&self.d3d_device, &self.d2d_context, mon) {
                     Ok(mut fresh) => {
-                        let res = fresh.acquire_frame(&self.d3d_context, 0);
+                        let res = fresh.acquire_frame(&self.d3d_context, 0, None);
                         self.dxgi_capturer = Some(fresh);
                         match res {
                             DxgiAcquireResult::Updated => DxgiPollResult::Updated,
@@ -462,6 +502,7 @@ impl OverlayRenderer {
         engine: &AnnotationEngine,
         effects: &EffectState,
         mon: &MonitorInfo,
+        drawing_mode: bool,
     ) -> Result<()> {
         let w = self.width as f32;
         let h = self.height as f32;
@@ -475,6 +516,7 @@ impl OverlayRenderer {
                 None,
                 false,
                 false,
+                drawing_mode,
                 engine,
                 effects,
                 mon,
@@ -545,6 +587,7 @@ impl OverlayRenderer {
                 Some((sx, sy, out_w as f32, out_h as f32)),
                 use_window_bitmap,
                 true,
+                false,
                 engine,
                 effects,
                 mon,
@@ -616,6 +659,7 @@ impl OverlayRenderer {
         source_rect_local: Option<(f32, f32, f32, f32)>,
         use_window_bitmap: bool,
         opaque_composite: bool,
+        drawing_mode: bool,
         engine: &AnnotationEngine,
         effects: &EffectState,
         mon: &MonitorInfo,
@@ -688,7 +732,7 @@ impl OverlayRenderer {
         // Layer 1b: Local magnifier lens outer chrome
         if effects.zoom_mode == ZoomMode::LocalLens {
             ctx.SetTransform(&base_mtx);
-            self.draw_lens_chrome(ctx, effects, mon)?;
+            self.draw_lens_chrome(ctx, effects, mon, drawing_mode)?;
         }
 
         ctx.SetTransform(&identity_matrix());
@@ -736,16 +780,11 @@ impl OverlayRenderer {
                 ctx.SetTransform(&base_mtx);
                 self.draw_all_annotations(ctx, engine, w, h, dpi_scale)?;
             }
-            ZoomMode::Fullscreen => {
-                let t = fullscreen_transform(mon, effects);
-                ctx.SetTransform(&mul_matrix(t.to_d2d_matrix(), base_mtx));
-                self.draw_all_annotations(ctx, engine, w, h, dpi_scale)?;
-                ctx.SetTransform(&base_mtx);
-            }
             ZoomMode::LocalLens => {
                 let (dest, _src, t) = lens_transform(mon, effects);
                 let dst_rect = dest.to_d2d_rect();
                 let lens_geo = self.build_lens_geometry(dst_rect, effects.lens_shape, dpi_scale)?;
+                let open_alpha = effects.zoom_open_progress.clamp(0.0, 1.0);
 
                 // Pass A: 1.0x annotations strictly OUTSIDE the lens
                 let screen_geo = self.d2d_factory.CreateRectangleGeometry(&D2D_RECT_F {
@@ -789,24 +828,26 @@ impl OverlayRenderer {
                 let _ = ManuallyDrop::into_inner(out_params.geometricMask);
 
                 // Pass B: Magnified annotations strictly INSIDE the lens
-                let in_layer = ctx.CreateLayer(None)?;
-                let in_params = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: dst_rect,
-                    geometricMask: ManuallyDrop::new(Some(lens_geo)),
-                    opacity: 1.0,
-                    maskTransform: Matrix3x2 {
-                        M11: 1.0,
-                        M22: 1.0,
+                if open_alpha > 0.01 {
+                    let in_layer = ctx.CreateLayer(None)?;
+                    let in_params = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: dst_rect,
+                        geometricMask: ManuallyDrop::new(Some(lens_geo)),
+                        opacity: open_alpha,
+                        maskTransform: Matrix3x2 {
+                            M11: 1.0,
+                            M22: 1.0,
+                            ..Default::default()
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                ctx.PushLayer(&in_params, &in_layer);
-                ctx.SetTransform(&mul_matrix(t.to_d2d_matrix(), base_mtx));
-                self.draw_all_annotations(ctx, engine, w, h, dpi_scale)?;
-                ctx.SetTransform(&base_mtx);
-                ctx.PopLayer();
-                let _ = ManuallyDrop::into_inner(in_params.geometricMask);
+                    };
+                    ctx.PushLayer(&in_params, &in_layer);
+                    ctx.SetTransform(&mul_matrix(t.to_d2d_matrix(), base_mtx));
+                    self.draw_all_annotations(ctx, engine, w, h, dpi_scale)?;
+                    ctx.SetTransform(&base_mtx);
+                    ctx.PopLayer();
+                    let _ = ManuallyDrop::into_inner(in_params.geometricMask);
+                }
             }
         }
         Ok(())
@@ -916,18 +957,6 @@ impl OverlayRenderer {
                     );
                 }
             }
-            ZoomMode::Fullscreen => {
-                let t = fullscreen_transform(mon, effects);
-                ctx.SetTransform(&mul_matrix(t.to_d2d_matrix(), base_mtx));
-                rt.DrawBitmap(
-                    bmp,
-                    Some(&full_dst),
-                    1.0,
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                    None,
-                );
-                ctx.SetTransform(&base_mtx);
-            }
             ZoomMode::LocalLens => {
                 if draw_base {
                     ctx.SetTransform(&base_mtx);
@@ -940,36 +969,39 @@ impl OverlayRenderer {
                     );
                 }
 
-                let (dest, _src, t) = lens_transform(mon, effects);
-                let dst_rect = dest.to_d2d_rect();
-                let mask_geo =
-                    self.build_lens_geometry(dst_rect, effects.lens_shape, mon.dpi_scale)?;
+                let open_alpha = effects.zoom_open_progress.clamp(0.0, 1.0);
+                if open_alpha > 0.01 {
+                    let (dest, _src, t) = lens_transform(mon, effects);
+                    let dst_rect = dest.to_d2d_rect();
+                    let mask_geo =
+                        self.build_lens_geometry(dst_rect, effects.lens_shape, mon.dpi_scale)?;
 
-                ctx.SetTransform(&base_mtx);
-                let layer = ctx.CreateLayer(None)?;
-                let params = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: dst_rect,
-                    geometricMask: ManuallyDrop::new(Some(mask_geo)),
-                    opacity: 1.0,
-                    maskTransform: Matrix3x2 {
-                        M11: 1.0,
-                        M22: 1.0,
+                    ctx.SetTransform(&base_mtx);
+                    let layer = ctx.CreateLayer(None)?;
+                    let params = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: dst_rect,
+                        geometricMask: ManuallyDrop::new(Some(mask_geo)),
+                        opacity: open_alpha,
+                        maskTransform: Matrix3x2 {
+                            M11: 1.0,
+                            M22: 1.0,
+                            ..Default::default()
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                ctx.PushLayer(&params, &layer);
-                ctx.SetTransform(&mul_matrix(t.to_d2d_matrix(), base_mtx));
-                rt.DrawBitmap(
-                    bmp,
-                    Some(&full_dst),
-                    1.0,
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                    None,
-                );
-                ctx.SetTransform(&base_mtx);
-                ctx.PopLayer();
-                let _ = ManuallyDrop::into_inner(params.geometricMask);
+                    };
+                    ctx.PushLayer(&params, &layer);
+                    ctx.SetTransform(&mul_matrix(t.to_d2d_matrix(), base_mtx));
+                    rt.DrawBitmap(
+                        bmp,
+                        Some(&full_dst),
+                        1.0,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        None,
+                    );
+                    ctx.SetTransform(&base_mtx);
+                    ctx.PopLayer();
+                    let _ = ManuallyDrop::into_inner(params.geometricMask);
+                }
             }
         }
 
@@ -981,7 +1013,13 @@ impl OverlayRenderer {
         ctx: &ID2D1DeviceContext,
         effects: &EffectState,
         mon: &MonitorInfo,
+        drawing_mode: bool,
     ) -> Result<()> {
+        let open_alpha = effects.zoom_open_progress.clamp(0.0, 1.0);
+        if open_alpha <= 0.005 {
+            return Ok(());
+        }
+        let dpi = mon.dpi_scale.max(0.5);
         let (dest, _, _) = lens_transform(mon, effects);
         let left = dest.left;
         let top = dest.top;
@@ -993,22 +1031,35 @@ impl OverlayRenderer {
                 r: 0.0,
                 g: 0.0,
                 b: 0.0,
-                a: 0.55,
+                a: 0.42 * open_alpha,
             },
             None,
         )?;
+        let (ar, ag, ab, aa) = if drawing_mode {
+            (0.23, 0.51, 0.96, 0.94 * open_alpha)
+        } else if !effects.zoom_locked {
+            (0.18, 0.83, 0.75, 0.82 * open_alpha)
+        } else if effects.lens_hovered {
+            (0.22, 0.74, 0.97, 0.96 * open_alpha)
+        } else {
+            (0.22, 0.74, 0.97, 0.84 * open_alpha)
+        };
         let accent_brush = ctx.CreateSolidColorBrush(
             &D2D1_COLOR_F {
-                r: 0.22,
-                g: 0.74,
-                b: 0.97,
-                a: 0.95,
+                r: ar,
+                g: ag,
+                b: ab,
+                a: aa,
             },
             None,
         )?;
 
-        let outer_w = 5.0 * mon.dpi_scale;
-        let inner_w = 2.5 * mon.dpi_scale;
+        let outer_w = 4.5 * dpi;
+        let inner_w = if effects.lens_hovered || drawing_mode {
+            2.2 * dpi
+        } else {
+            1.75 * dpi
+        };
 
         match effects.lens_shape {
             LensShape::Circle => {
@@ -1017,15 +1068,15 @@ impl OverlayRenderer {
                         x: (left + right) * 0.5,
                         y: (top + bottom) * 0.5,
                     },
-                    radiusX: ((right - left) * 0.5 - 1.5 * mon.dpi_scale).max(4.0),
-                    radiusY: ((bottom - top) * 0.5 - 1.5 * mon.dpi_scale).max(4.0),
+                    radiusX: ((right - left) * 0.5 - 1.5 * dpi).max(4.0),
+                    radiusY: ((bottom - top) * 0.5 - 1.5 * dpi).max(4.0),
                 };
                 ctx.DrawEllipse(&ellipse, &shadow_brush, outer_w, &self.stroke_style);
                 ctx.DrawEllipse(&ellipse, &accent_brush, inner_w, &self.stroke_style);
             }
             LensShape::RoundedRect => {
-                let inset = 1.5 * mon.dpi_scale;
-                let r = 12.0 * mon.dpi_scale;
+                let inset = 1.5 * dpi;
+                let r = 12.0 * dpi;
                 let rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: left + inset,
@@ -1040,6 +1091,110 @@ impl OverlayRenderer {
                 ctx.DrawRoundedRectangle(&rr, &accent_brush, inner_w, &self.stroke_style);
             }
         }
+
+        // Subtle top-center micro-grip pill when hovering or in drawing mode
+        if (drawing_mode || effects.lens_hovered) && (right - left) >= 120.0 * dpi {
+            let grip_w = (38.0 * dpi).min((right - left) * 0.35);
+            let grip_h = 4.0 * dpi;
+            let cx = (left + right) * 0.5;
+            let gy = top + 7.5 * dpi;
+            let grip_bg = ctx.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.72 * open_alpha,
+                },
+                None,
+            )?;
+            let grip_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx - grip_w * 0.5,
+                    top: gy - grip_h * 0.5,
+                    right: cx + grip_w * 0.5,
+                    bottom: gy + grip_h * 0.5,
+                },
+                radiusX: grip_h * 0.5,
+                radiusY: grip_h * 0.5,
+            };
+            ctx.FillRoundedRectangle(&grip_rr, &grip_bg);
+        }
+
+        // Temporary corner magnification badge (shown on open, hover, or zoom adjustment)
+        let badge_fade = if effects.lens_hovered && !drawing_mode && !effects.zoom_closing {
+            1.0
+        } else {
+            (effects.zoom_badge_ttl / 0.35).clamp(0.0, 1.0)
+        };
+        let badge_alpha = badge_fade * open_alpha;
+        if badge_alpha > 0.02 && (right - left) >= 90.0 * dpi && (bottom - top) >= 70.0 * dpi {
+            let label = if !effects.zoom_locked {
+                format!("{:.1}x · 跟随", effects.current_zoom_factor)
+            } else {
+                format!("{:.1}x", effects.current_zoom_factor)
+            };
+            let pill_w = if !effects.zoom_locked {
+                84.0 * dpi
+            } else {
+                48.0 * dpi
+            };
+            let pill_h = 22.0 * dpi;
+            let margin = 10.0 * dpi;
+            let (px1, py1) = match effects.lens_shape {
+                LensShape::RoundedRect => (right - margin - pill_w, bottom - margin - pill_h),
+                LensShape::Circle => ((left + right - pill_w) * 0.5, bottom - margin - pill_h),
+            };
+            let pill_rect = D2D_RECT_F {
+                left: px1,
+                top: py1,
+                right: px1 + pill_w,
+                bottom: py1 + pill_h,
+            };
+            let pill_rr = D2D1_ROUNDED_RECT {
+                rect: pill_rect,
+                radiusX: 7.0 * dpi,
+                radiusY: 7.0 * dpi,
+            };
+            let bg_brush = ctx.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 0.06,
+                    g: 0.09,
+                    b: 0.14,
+                    a: 0.80 * badge_alpha,
+                },
+                None,
+            )?;
+            let border_brush = ctx.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.18 * badge_alpha,
+                },
+                None,
+            )?;
+            let text_brush = ctx.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 0.96,
+                    g: 0.98,
+                    b: 1.0,
+                    a: 0.96 * badge_alpha,
+                },
+                None,
+            )?;
+            ctx.FillRoundedRectangle(&pill_rr, &bg_brush);
+            ctx.DrawRoundedRectangle(&pill_rr, &border_brush, 1.0 * dpi, None);
+            let wide: Vec<u16> = HSTRING::from(&label).as_wide().to_vec();
+            ctx.DrawText(
+                &wide,
+                &self.badge_text_format,
+                &pill_rect,
+                &text_brush,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+
         Ok(())
     }
 
@@ -1296,13 +1451,24 @@ impl OverlayRenderer {
                 }
                 let geometry = self.build_smooth_path(points, w, h)?;
                 if *is_highlighter {
+                    // Bound the transparency layer to the stroke bbox; a full-monitor layer costs
+                    // ~24MB of GPU memory per highlighter stroke per frame on a 3K display.
+                    let pad = stroke * 0.5 + 2.0;
+                    let (mut minx, mut miny, mut maxx, mut maxy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                    for p in points.iter() {
+                        let (px, py) = p.to_px(w, h);
+                        minx = minx.min(px);
+                        miny = miny.min(py);
+                        maxx = maxx.max(px);
+                        maxy = maxy.max(py);
+                    }
                     let layer = ctx.CreateLayer(None)?;
                     let params = D2D1_LAYER_PARAMETERS1 {
                         contentBounds: D2D_RECT_F {
-                            left: 0.0,
-                            top: 0.0,
-                            right: w,
-                            bottom: h,
+                            left: (minx - pad).max(0.0),
+                            top: (miny - pad).max(0.0),
+                            right: (maxx + pad).min(w),
+                            bottom: (maxy + pad).min(h),
                         },
                         opacity: HIGHLIGHTER_OPACITY,
                         maskTransform: Matrix3x2 {

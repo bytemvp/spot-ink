@@ -14,9 +14,13 @@ use crate::state::{
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow, WindowEvent};
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
+#[cfg(target_os = "windows")]
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+};
 
 fn apply_toolbar_capture_exclusion(win: &WebviewWindow, exclude: bool) {
     #[cfg(target_os = "windows")]
@@ -249,6 +253,132 @@ fn step_lens_size(state: State<'_, Arc<SharedAppState>>, delta: f32) {
 }
 
 #[tauri::command]
+fn set_lens_dimensions(state: State<'_, Arc<SharedAppState>>, width: f32, height: f32) {
+    state.send_cmd(EngineCommand::SetLensDimensions(width, height));
+}
+
+#[derive(serde::Serialize)]
+struct ToolbarBoundsResult {
+    flip_vertical: bool,
+    flip_horizontal: bool,
+}
+
+#[tauri::command]
+fn resize_toolbar_anchored(
+    app: AppHandle,
+    state: State<'_, Arc<SharedAppState>>,
+    width: f64,
+    height: f64,
+    shift_x: f64,
+    shift_y: f64,
+) -> ToolbarBoundsResult {
+    let mut result = ToolbarBoundsResult {
+        flip_vertical: false,
+        flip_horizontal: false,
+    };
+    let Some(win) = app.get_webview_window("toolbar") else {
+        return result;
+    };
+    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+    let phys_w = (width * scale).round().max(36.0) as i32;
+    let phys_h = (height * scale).round().max(32.0) as i32;
+
+    #[cfg(target_os = "windows")]
+    let (cur_x, cur_y, cur_w, cur_h) = {
+        let mut got = None;
+        if let Ok(hwnd) = win.hwnd() {
+            let mut rc = RECT::default();
+            if unsafe { GetWindowRect(HWND(hwnd.0 as *mut _), &mut rc) }.is_ok() {
+                got = Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top));
+            }
+        }
+        got.unwrap_or_else(|| {
+            let p = win.outer_position().unwrap_or(PhysicalPosition::new(180, 18));
+            let s = win.outer_size().unwrap_or(PhysicalSize::new(460, 56));
+            (p.x, p.y, s.width as i32, s.height as i32)
+        })
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let (cur_x, cur_y, cur_w, cur_h) = {
+        let p = win.outer_position().unwrap_or(PhysicalPosition::new(180, 18));
+        let s = win.outer_size().unwrap_or(PhysicalSize::new(460, 56));
+        (p.x, p.y, s.width as i32, s.height as i32)
+    };
+
+    let mut target_x = cur_x + (shift_x * scale).round() as i32;
+    let mut target_y = cur_y + (shift_y * scale).round() as i32;
+
+    let monitors = state.ui.read().monitors.clone();
+    let probe_x = cur_x + 24;
+    let probe_y = cur_y + 24;
+    let mon = monitors
+        .iter()
+        .find(|m| {
+            probe_x >= m.x
+                && probe_x <= m.x + m.width
+                && probe_y >= m.y
+                && probe_y <= m.y + m.height
+        })
+        .or_else(|| monitors.iter().find(|m| m.is_primary))
+        .or_else(|| monitors.first());
+
+    if let Some(m) = mon {
+        let min_x = m.x + 6;
+        let min_y = m.y + 6;
+        let max_x = (m.x + m.width - phys_w - 6).max(min_x);
+        let max_y = (m.y + m.height - phys_h - 6).max(min_y);
+        target_x = target_x.clamp(min_x, max_x);
+        target_y = target_y.clamp(min_y, max_y);
+
+        let center_y = target_y + phys_h / 2;
+        let center_x = target_x + phys_w / 2;
+        result.flip_vertical = center_y > m.y + (m.height * 3) / 4;
+        result.flip_horizontal = center_x > m.x + (m.width * 3) / 4;
+    }
+
+    let moved = target_x != cur_x || target_y != cur_y;
+    let resized = phys_w != cur_w || phys_h != cur_h;
+    if !moved && !resized {
+        return result;
+    }
+
+    if moved {
+        state.suppress_pos_save_for_ms(180);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = win.hwnd() {
+            let mut flags = SWP_NOACTIVATE | SWP_NOZORDER;
+            if !moved {
+                flags |= SWP_NOMOVE;
+            }
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(hwnd.0 as *mut _),
+                    HWND::default(),
+                    target_x,
+                    target_y,
+                    phys_w,
+                    phys_h,
+                    flags,
+                );
+            }
+            return result;
+        }
+    }
+
+    if moved {
+        let _ = win.set_position(PhysicalPosition::new(target_x, target_y));
+    }
+    if resized {
+        let _ = win.set_size(PhysicalSize::new(phys_w as u32, phys_h as u32));
+    }
+    result
+}
+
+#[tauri::command]
 fn set_lens_shape(state: State<'_, Arc<SharedAppState>>, shape: LensShape) {
     state.send_cmd(EngineCommand::SetLensShape(shape));
 }
@@ -426,7 +556,7 @@ fn apply_reset_toolbar_position(app: &AppHandle, shared: &Arc<SharedAppState>) {
                 .cloned()
         };
         let (x, y) = if let Some(m) = mon {
-            (m.x + ((m.width - 980) / 2).max(16), m.y + 18)
+            (m.x + ((m.width - 460) / 2).max(16), m.y + 18)
         } else {
             (180, 18)
         };
@@ -641,7 +771,9 @@ pub fn run() {
             set_zoom_locked,
             set_lens_size,
             step_lens_size,
+            set_lens_dimensions,
             set_lens_shape,
+            resize_toolbar_anchored,
             set_freeze,
             set_spotlight_enabled,
             set_spotlight_shape,
@@ -695,7 +827,7 @@ pub fn run() {
                 let last_save = std::sync::Mutex::new(std::time::Instant::now());
                 toolbar.on_window_event(move |event| {
                     if let WindowEvent::Moved(pos) = event {
-                        if pos.x > -10000 && pos.y > -10000 {
+                        if pos.x > -10000 && pos.y > -10000 && !shared_move.is_pos_save_suppressed() {
                             shared_move.config.write().toolbar_position = Some((pos.x, pos.y));
                             if let Ok(mut guard) = last_save.lock() {
                                 if guard.elapsed() >= std::time::Duration::from_millis(350) {

@@ -1,6 +1,6 @@
 [package]
 name = "spotink"
-version = "0.3.0"
+version = "0.3.1"
 description = "Lightweight cross-platform screen annotation, GPU zoom, and live-streaming overlay"
 authors = ["bytemvp"]
 edition = "2021"
@@ -30,6 +30,7 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_DirectComposition",

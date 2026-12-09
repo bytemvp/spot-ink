@@ -40,6 +40,7 @@ interface MarkerStore extends UiStateSnapshot {
   setZoomLocked: (locked: boolean) => Promise<void>;
   setLensSize: (size: number) => Promise<void>;
   stepLensSize: (delta: number) => Promise<void>;
+  setLensDimensions: (width: number, height: number) => Promise<void>;
   setLensShape: (shape: LensShape) => Promise<void>;
   setFreeze: (enabled: boolean) => Promise<void>;
   setSpotlightEnabled: (enabled: boolean) => Promise<void>;
@@ -90,9 +91,11 @@ const DEFAULT_STATE: UiStateSnapshot = {
   zoom_mode: "off",
   zoom_capture_mode: "live_dxgi",
   zoom_factor: 2.5,
-  zoom_locked: false,
+  zoom_locked: true,
   lens_size: 380,
-  lens_shape: "circle",
+  lens_width: 480,
+  lens_height: 320,
+  lens_shape: "rounded_rect",
   freeze_enabled: false,
   spotlight_enabled: false,
   spotlight_shape: "circle",
@@ -116,7 +119,6 @@ const DEFAULT_STATE: UiStateSnapshot = {
     clear: "Ctrl+Shift+C",
     toggle_toolbar: "Ctrl+Shift+H",
     toggle_local_zoom: "Ctrl+Shift+Z",
-    toggle_fullscreen_zoom: "Ctrl+Alt+Z",
     zoom_in: "Ctrl+Shift+=",
     zoom_out: "Ctrl+Shift+-",
     toggle_zoom_lock: "Ctrl+Alt+P",
@@ -174,6 +176,7 @@ export const useMarkerStore = create<MarkerStore>((set) => ({
   setZoomLocked: (locked) => api.setZoomLocked(locked),
   setLensSize: (size) => api.setLensSize(size),
   stepLensSize: (delta) => api.stepLensSize(delta),
+  setLensDimensions: (width, height) => api.setLensDimensions(width, height),
   setLensShape: (shape) => api.setLensShape(shape),
   setFreeze: (enabled) => api.setFreeze(enabled),
   setSpotlightEnabled: (enabled) => api.setSpotlightEnabled(enabled),
