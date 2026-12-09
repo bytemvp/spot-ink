@@ -150,6 +150,8 @@ impl CrossPlatformRuntime {
         cfg.zoom_capture_mode = self.effects.zoom_capture_mode;
         cfg.zoom_factor = self.effects.target_zoom_factor;
         cfg.lens_size = self.effects.lens_size;
+        cfg.lens_width = self.effects.lens_width;
+        cfg.lens_height = self.effects.lens_height;
         cfg.lens_shape = self.effects.lens_shape;
         cfg.spotlight_shape = self.effects.spotlight_shape;
         cfg.spotlight_radius = self.effects.spotlight_radius;
@@ -181,6 +183,8 @@ impl CrossPlatformRuntime {
             ui.zoom_factor = self.effects.target_zoom_factor;
             ui.zoom_locked = self.effects.zoom_locked;
             ui.lens_size = self.effects.lens_size;
+            ui.lens_width = self.effects.lens_width;
+            ui.lens_height = self.effects.lens_height;
             ui.lens_shape = self.effects.lens_shape;
             ui.freeze_enabled = self.effects.freeze_enabled;
             ui.spotlight_enabled = self.effects.spotlight_enabled;
@@ -348,9 +352,7 @@ impl CrossPlatformRuntime {
             }
             EngineCommand::SetZoomMode(mode) => {
                 self.effects.zoom_mode = mode;
-                if mode == ZoomMode::Off {
-                    self.effects.zoom_locked = false;
-                }
+                self.effects.zoom_locked = mode == ZoomMode::LocalLens;
             }
             EngineCommand::SetZoomCaptureMode(mode) => {
                 self.effects.zoom_capture_mode = mode;
@@ -379,6 +381,11 @@ impl CrossPlatformRuntime {
                 if self.effects.step_lens_size(delta) {
                     self.persist_config();
                 }
+            }
+            EngineCommand::SetLensDimensions(w, h) => {
+                self.effects.lens_width = w.clamp(160.0, 1200.0);
+                self.effects.lens_height = h.clamp(140.0, 900.0);
+                self.persist_config();
             }
             EngineCommand::SetLensShape(shape) => {
                 self.effects.lens_shape = shape;
@@ -482,6 +489,8 @@ impl CrossPlatformRuntime {
                 self.effects.target_zoom_factor = cfg.zoom_factor;
                 self.effects.current_zoom_factor = cfg.zoom_factor;
                 self.effects.lens_size = cfg.lens_size;
+                self.effects.lens_width = cfg.lens_width;
+                self.effects.lens_height = cfg.lens_height;
                 self.effects.lens_shape = cfg.lens_shape;
                 self.effects.spotlight_shape = cfg.spotlight_shape;
                 self.effects.spotlight_radius = cfg.spotlight_radius;
@@ -561,6 +570,8 @@ fn start_wayland_host_loop_inner(
     effects.target_zoom_factor = cfg.zoom_factor;
     effects.current_zoom_factor = cfg.zoom_factor;
     effects.lens_size = cfg.lens_size;
+    effects.lens_width = cfg.lens_width;
+    effects.lens_height = cfg.lens_height;
     effects.lens_shape = cfg.lens_shape;
     effects.spotlight_shape = cfg.spotlight_shape;
     effects.spotlight_radius = cfg.spotlight_radius;
