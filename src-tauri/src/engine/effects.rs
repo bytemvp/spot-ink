@@ -42,10 +42,12 @@ pub struct FloatRect {
 }
 
 impl FloatRect {
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn width(self) -> f32 {
         (self.right - self.left).max(1.0)
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn height(self) -> f32 {
         (self.bottom - self.top).max(1.0)
     }
@@ -103,6 +105,7 @@ impl ZoomViewTransform {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub enum LensHitZone {
     None,
     Interior,
@@ -118,6 +121,7 @@ pub enum LensHitZone {
     CircleRim,
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl LensHitZone {
     pub fn is_resize(self) -> bool {
         matches!(
@@ -170,6 +174,7 @@ fn lens_target_pixel_dims(mon: &MonitorInfo, effects: &EffectState) -> (f32, f32
 
 /// Computes unscaled interactive bounds (`[0..mon_w, 0..mon_h]`) used for hit-testing and
 /// positioning the native interaction proxy without fighting the entrance/exit scale animation.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn lens_base_rect(mon: &MonitorInfo, effects: &EffectState) -> FloatRect {
     let mon_w = mon.width.max(1) as f32;
     let mon_h = mon.height.max(1) as f32;
@@ -259,6 +264,7 @@ pub fn is_visual_point_in_lens(dest: FloatRect, shape: LensShape, vx: f32, vy: f
 }
 
 /// Hit-tests `(vx, vy)` in monitor-local coordinates against the floating magnifier viewport.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn hit_test_lens(
     dest: FloatRect,
     shape: LensShape,
@@ -340,6 +346,7 @@ pub fn hit_test_lens(
 /// keeping the opposite edge anchored during resize and clamping cleanly inside monitor bounds.
 /// Returns `(next_lens_norm, next_width, next_height, next_size)`.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn apply_lens_drag(
     start_norm: (f32, f32),
     start_w: f32,
