@@ -831,7 +831,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
-            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             setup_tray(app.handle(), shared_for_setup.clone())?;
             engine::start_overlay_engine(app.handle().clone(), shared_for_setup.clone());
