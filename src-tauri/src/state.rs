@@ -318,7 +318,7 @@ impl Default for UiStateSnapshot {
             zoom_mode: ZoomMode::Off,
             zoom_capture_mode: ZoomCaptureMode::LiveDxgi,
             zoom_factor: 2.5,
-            zoom_locked: true,
+            zoom_locked: false,
             lens_size: 380.0,
             lens_width: 480.0,
             lens_height: 320.0,

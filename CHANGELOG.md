@@ -3,6 +3,26 @@
 All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
 所有对 **SpotInk · 划重点** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
 
+## [v0.3.2] - 2026-12-09
+
+### Added / 新增
+- **EN**: Enforced strict single-instance execution on Windows (`CreateMutexW` + `WM_APP_SHOW_EXISTING`) and macOS/Linux (Unix socket lock), automatically revealing the existing toolbar on relaunch.
+- **中文**：新增全平台严格单实例运行守卫（Windows 采用 `CreateMutexW` + `WM_APP_SHOW_EXISTING` 唤醒，macOS/Linux 采用 Unix Socket 锁），重复双击图标时不再多开进程，直接唤醒已有工具条。
+- **EN**: Added a quick capture-mode toggle (`动态` / `录屏`) inside the toolbar magnifier drawer and a clearer 2-card scenario comparison in Settings (`实时动态（推荐）` vs `录屏兼容（静态快照）`).
+- **中文**：在工具条放大镜抽屉内新增采集模式快捷切换（`动态` / `录屏`），并在设置中心改版为「实时动态（推荐）」与「录屏兼容（静态快照）」双卡片场景说明，一目了然区分直接录屏与窗口合成采集场景。
+
+### Changed / 变更
+- **EN**: Changed magnifier (`LocalLens`) default behavior to follow the mouse cursor (`zoom_locked = false`), while keeping automatic lock-on-drawing-entry and manual pin toggle.
+- **中文**：将局部放大镜默认行为调整为**跟随鼠标**（`zoom_locked = false`），进入标注时仍自动固定以便精准落笔，也可随时切换固定。
+
+### Fixed / 修复
+- **EN**: Auto-adapted `LiveOutputWindow` client size and aspect ratio when the bound application window or shared region resizes, and converted minimize requests (`SC_MINIMIZE`) into `HWND_BOTTOM` placement with external-minimize recovery so OBS / Douyin Window Capture never freezes.
+- **中文**：修复绑定软件或共享区域改尺寸后直播共享窗口不自适应的问题，并将最小化请求转为无抢焦置底（`HWND_BOTTOM`）与外部最小化自动恢复，防止 OBS / 抖音窗口采集断流停帧。
+- **EN**: Eliminated `AppHangXProcB1` cross-process hangs during live window sharing by offloading `PrintWindow` onto a dedicated background worker thread (`AsyncWindowCapturer`), skipping hung windows (`IsHungAppWindow`), making cross-thread `SetWindowPos` asynchronous (`SWP_ASYNCWINDOWPOS`), and bounding Z-order loops / throttling rapid resizes.
+- **中文**：彻底解决直播共享窗口时的跨进程无响应退出（`AppHangXProcB1`）：将 `PrintWindow` 抓帧拆离至独立后台线程 `AsyncWindowCapturer`，自动跳过无响应窗口，跨线程 Z-Order 调整改为 `SWP_ASYNCWINDOWPOS`，并加固 `LiveOutputWindow` 遍历上限与高频节流。
+- **EN**: Upgraded Windows GPU real-time magnifier capture to zero-copy `Windows.Graphics.Capture` (`SetIsCursorCaptureEnabled(false)` + `SetIsBorderRequired(false)`) with DXGI + D2D crosshair fallback, eliminating overlapping double cursors in follow, fixed, and drawing modes.
+- **中文**：升级 Windows GPU 实时放大采集引擎为无光标、无边框的 `Windows.Graphics.Capture`（`SetIsCursorCaptureEnabled(false)` + `SetIsBorderRequired(false)`，旧版系统自动回退至 DXGI + Direct2D 矢量准星），根除跟随、固定与标注模式下的双鼠标重叠问题。
+
 ## [v0.3.1] - 2026-12-09
 
 ### Changed / 变更

@@ -91,7 +91,7 @@ const DEFAULT_STATE: UiStateSnapshot = {
   zoom_mode: "off",
   zoom_capture_mode: "live_dxgi",
   zoom_factor: 2.5,
-  zoom_locked: true,
+  zoom_locked: false,
   lens_size: 380,
   lens_width: 480,
   lens_height: 320,

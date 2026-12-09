@@ -1,6 +1,12 @@
 use crate::state::MonitorInfo;
+use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
-use windows::Win32::Foundation::RECT;
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap1, ID2D1DeviceContext, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1,
@@ -15,6 +21,11 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource, IDXGISurface, DXGI_ERROR_ACCESS_LOST,
     DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
 };
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::System::WinRT::Direct3D11::{
+    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+};
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DxgiAcquireResult {
@@ -250,6 +261,296 @@ impl DxgiDesktopCapturer {
             Some(&self.d2d_bitmap)
         } else {
             None
+        }
+    }
+}
+
+/// Zero-copy GPU monitor capturer powered by `Windows.Graphics.Capture` (WGC).
+/// Excludes ALL OS cursors at the DWM compositor level (`SetIsCursorCaptureEnabled(false)`)
+/// and disables the capture border (`SetIsBorderRequired(false)`), eliminating double cursors
+/// on magnified views even when hardware cursor overlay is bypassed.
+pub struct WgcMonitorCapturer {
+    _item: GraphicsCaptureItem,
+    frame_pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    gpu_tex: ID3D11Texture2D,
+    d2d_bitmap: ID2D1Bitmap1,
+    width: u32,
+    height: u32,
+    has_frame: bool,
+}
+
+impl WgcMonitorCapturer {
+    pub fn new(
+        d3d_device: &ID3D11Device,
+        d2d_context: &ID2D1DeviceContext,
+        mon: &MonitorInfo,
+    ) -> Result<Self> {
+        unsafe {
+            let hmonitor = if mon.handle_raw != 0 {
+                HMONITOR(mon.handle_raw as *mut _)
+            } else {
+                MonitorFromPoint(
+                    POINT {
+                        x: mon.x + mon.width / 2,
+                        y: mon.y + mon.height / 2,
+                    },
+                    MONITOR_DEFAULTTOPRIMARY,
+                )
+            };
+
+            let interop: IGraphicsCaptureItemInterop =
+                windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+            let item: GraphicsCaptureItem = interop.CreateForMonitor(hmonitor)?;
+
+            let dxgi_device: IDXGIDevice = d3d_device.cast()?;
+            let winrt_device: IDirect3DDevice =
+                CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)?.cast()?;
+
+            let size = item.Size()?;
+            let width = size.Width.max(1) as u32;
+            let height = size.Height.max(1) as u32;
+
+            let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                &winrt_device,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                size,
+            )?;
+
+            let session = match frame_pool.CreateCaptureSession(&item) {
+                Ok(s) => s,
+                Err(err) => {
+                    let _ = frame_pool.Close();
+                    return Err(err);
+                }
+            };
+
+            if let Err(err) = session.SetIsCursorCaptureEnabled(false) {
+                let _ = session.Close();
+                let _ = frame_pool.Close();
+                return Err(err);
+            }
+            if let Err(err) = session.SetIsBorderRequired(false) {
+                let _ = session.Close();
+                let _ = frame_pool.Close();
+                return Err(err);
+            }
+
+            let tex_desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut gpu_tex: Option<ID3D11Texture2D> = None;
+            if let Err(err) = d3d_device.CreateTexture2D(&tex_desc, None, Some(&mut gpu_tex)) {
+                let _ = session.Close();
+                let _ = frame_pool.Close();
+                return Err(err);
+            }
+            let gpu_tex = gpu_tex.expect("D3D11Texture2D created");
+
+            let surface: IDXGISurface = gpu_tex.cast()?;
+            let bmp_props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                ..Default::default()
+            };
+            let d2d_bitmap = match d2d_context.CreateBitmapFromDxgiSurface(&surface, Some(&bmp_props))
+            {
+                Ok(b) => b,
+                Err(err) => {
+                    let _ = session.Close();
+                    let _ = frame_pool.Close();
+                    return Err(err);
+                }
+            };
+
+            if let Err(err) = session.StartCapture() {
+                let _ = session.Close();
+                let _ = frame_pool.Close();
+                return Err(err);
+            }
+
+            Ok(Self {
+                _item: item,
+                frame_pool,
+                session,
+                gpu_tex,
+                d2d_bitmap,
+                width,
+                height,
+                has_frame: false,
+            })
+        }
+    }
+
+    pub fn acquire_frame(
+        &mut self,
+        d3d_context: &ID3D11DeviceContext,
+        timeout_ms: u32,
+    ) -> DxgiAcquireResult {
+        let mut latest = None;
+        while let Ok(frame) = self.frame_pool.TryGetNextFrame() {
+            if let Some(prev) = latest.replace(frame) {
+                let _ = prev.Close();
+            }
+        }
+
+        if latest.is_none() && !self.has_frame && timeout_ms > 0 {
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+                while let Ok(frame) = self.frame_pool.TryGetNextFrame() {
+                    if let Some(prev) = latest.replace(frame) {
+                        let _ = prev.Close();
+                    }
+                }
+                if latest.is_some() {
+                    break;
+                }
+            }
+        }
+
+        let Some(frame) = latest else {
+            return DxgiAcquireResult::NoChange;
+        };
+
+        if let Ok(content) = frame.ContentSize() {
+            if content.Width != self.width as i32 || content.Height != self.height as i32 {
+                let _ = frame.Close();
+                return DxgiAcquireResult::AccessLost;
+            }
+        }
+
+        let surface_res = frame
+            .Surface()
+            .and_then(|s| s.cast::<IDirect3DDxgiInterfaceAccess>())
+            .and_then(|access| unsafe { access.GetInterface::<ID3D11Texture2D>() });
+
+        match surface_res {
+            Ok(src_tex) => unsafe {
+                let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+                src_tex.GetDesc(&mut src_desc);
+                if src_desc.Width == self.width && src_desc.Height == self.height {
+                    d3d_context.CopyResource(&self.gpu_tex, &src_tex);
+                    self.has_frame = true;
+                    let _ = frame.Close();
+                    DxgiAcquireResult::Updated
+                } else {
+                    let _ = frame.Close();
+                    DxgiAcquireResult::AccessLost
+                }
+            },
+            Err(_) => {
+                let _ = frame.Close();
+                DxgiAcquireResult::Error
+            }
+        }
+    }
+
+    pub fn bitmap(&self) -> Option<&ID2D1Bitmap1> {
+        if self.has_frame {
+            Some(&self.d2d_bitmap)
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for WgcMonitorCapturer {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.frame_pool.Close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::monitor::enumerate_monitors;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1CreateFactory, ID2D1Factory1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_OPTIONS,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    };
+    use windows::Win32::Graphics::Direct3D::{
+        D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
+    };
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+    };
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+
+    #[test]
+    fn wgc_monitor_capturer_creates_borderless_cursor_free_session() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let monitors = enumerate_monitors();
+            let Some(mon) = monitors.first() else {
+                CoUninitialize();
+                return;
+            };
+
+            let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1];
+            let mut d3d_dev: Option<ID3D11Device> = None;
+            let mut d3d_ctx: Option<ID3D11DeviceContext> = None;
+            let Ok(()) = D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut d3d_dev),
+                None,
+                Some(&mut d3d_ctx),
+            ) else {
+                CoUninitialize();
+                return;
+            };
+            let d3d_dev = d3d_dev.unwrap();
+            let d3d_ctx = d3d_ctx.unwrap();
+            let dxgi_dev: IDXGIDevice = d3d_dev.cast().unwrap();
+            let d2d_factory: ID2D1Factory1 = D2D1CreateFactory(
+                D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                Some(&D2D1_FACTORY_OPTIONS::default()),
+            )
+            .unwrap();
+            let d2d_dev = d2d_factory.CreateDevice(&dxgi_dev).unwrap();
+            let d2d_ctx = d2d_dev
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .unwrap();
+
+            match WgcMonitorCapturer::new(&d3d_dev, &d2d_ctx, mon) {
+                Ok(mut cap) => {
+                    let res = cap.acquire_frame(&d3d_ctx, 300);
+                    assert!(
+                        matches!(res, DxgiAcquireResult::Updated) || cap.bitmap().is_some(),
+                        "WGC session started cleanly and should deliver an initial frame"
+                    );
+                }
+                Err(err) => {
+                    // Older Windows 10 builds without IsBorderRequired fall back to DxgiDesktopCapturer.
+                    eprintln!("WgcMonitorCapturer skipped/fallback on this host: {:?}", err);
+                }
+            }
+            CoUninitialize();
         }
     }
 }

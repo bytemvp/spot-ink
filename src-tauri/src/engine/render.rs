@@ -2,6 +2,7 @@ use crate::engine::annotation::{AnnotationEngine, AnnotationItem, AnnotationShap
 use crate::engine::capture::CapturedFrame;
 use crate::engine::dxgi_capture::{
     find_adapter_and_output_for_monitor, DxgiAcquireResult, DxgiDesktopCapturer,
+    WgcMonitorCapturer,
 };
 use crate::engine::effects::{lens_transform, EffectState, NormRect};
 use crate::state::{ColorRgba, LensShape, MonitorInfo, SpotlightShape, ZoomMode};
@@ -112,6 +113,32 @@ fn mul_matrix(local: Matrix3x2, base: Matrix3x2) -> Matrix3x2 {
     }
 }
 
+enum DesktopCapturer {
+    Wgc(WgcMonitorCapturer),
+    Dxgi(DxgiDesktopCapturer),
+}
+
+impl DesktopCapturer {
+    fn bitmap(&self) -> Option<&ID2D1Bitmap1> {
+        match self {
+            Self::Wgc(c) => c.bitmap(),
+            Self::Dxgi(c) => c.bitmap(),
+        }
+    }
+
+    fn acquire_frame(
+        &mut self,
+        d3d_context: &ID3D11DeviceContext,
+        timeout_ms: u32,
+        ignore_dirty_inside: Option<windows::Win32::Foundation::RECT>,
+    ) -> DxgiAcquireResult {
+        match self {
+            Self::Wgc(c) => c.acquire_frame(d3d_context, timeout_ms),
+            Self::Dxgi(c) => c.acquire_frame(d3d_context, timeout_ms, ignore_dirty_inside),
+        }
+    }
+}
+
 /// Unified single-device hardware-accelerated renderer using D3D11 + Direct2D + DirectComposition.
 /// Serves OverlayWindow, LiveOutputWindow, and offscreen Screenshot readback from one shared pipeline:
 ///   0 & 1. Frozen backdrop / Live DXGI / Snapshot / Single-Window + GPU Zoom (f32 sub-pixel)
@@ -134,7 +161,7 @@ pub struct OverlayRenderer {
     frozen_bitmap: Option<ID2D1Bitmap1>,
     snapshot_bitmap: Option<(u32, u32, ID2D1Bitmap1)>,
     window_bitmap: Option<(u32, u32, ID2D1Bitmap1)>,
-    dxgi_capturer: Option<DxgiDesktopCapturer>,
+    desktop_capturer: Option<DesktopCapturer>,
     width: u32,
     height: u32,
 }
@@ -274,7 +301,7 @@ impl OverlayRenderer {
                 frozen_bitmap: None,
                 snapshot_bitmap: None,
                 window_bitmap: None,
-                dxgi_capturer: None,
+                desktop_capturer: None,
                 width,
                 height,
             };
@@ -399,21 +426,49 @@ impl OverlayRenderer {
         self.snapshot_bitmap.is_some()
     }
 
-    pub fn ensure_dxgi_capturer(&mut self, mon: &MonitorInfo) -> bool {
-        if self.dxgi_capturer.is_some() {
+    fn create_desktop_capturer(
+        &self,
+        mon: &MonitorInfo,
+        prefer_cursor_free: bool,
+    ) -> Option<DesktopCapturer> {
+        if prefer_cursor_free {
+            if let Ok(wgc) = WgcMonitorCapturer::new(&self.d3d_device, &self.d2d_context, mon) {
+                return Some(DesktopCapturer::Wgc(wgc));
+            }
+        }
+        DxgiDesktopCapturer::new(&self.d3d_device, &self.d2d_context, mon)
+            .ok()
+            .map(DesktopCapturer::Dxgi)
+    }
+
+    pub fn ensure_dxgi_capturer(&mut self, mon: &MonitorInfo, prefer_cursor_free: bool) -> bool {
+        if prefer_cursor_free {
+            if matches!(self.desktop_capturer, Some(DesktopCapturer::Wgc(_))) {
+                return true;
+            }
+            if let Ok(wgc) = WgcMonitorCapturer::new(&self.d3d_device, &self.d2d_context, mon) {
+                self.desktop_capturer = Some(DesktopCapturer::Wgc(wgc));
+                return true;
+            }
+            if matches!(self.desktop_capturer, Some(DesktopCapturer::Dxgi(_))) {
+                return true;
+            }
+        } else if matches!(self.desktop_capturer, Some(DesktopCapturer::Dxgi(_))) {
             return true;
         }
-        match DxgiDesktopCapturer::new(&self.d3d_device, &self.d2d_context, mon) {
-            Ok(cap) => {
-                self.dxgi_capturer = Some(cap);
-                true
-            }
-            Err(_) => false,
-        }
+
+        // Release any active WGC session before creating DXGI fallback/stream
+        self.desktop_capturer = None;
+        self.desktop_capturer = self.create_desktop_capturer(mon, prefer_cursor_free);
+        self.desktop_capturer.is_some()
+    }
+
+    pub fn is_using_cursor_free_capture(&self) -> bool {
+        matches!(self.desktop_capturer, Some(DesktopCapturer::Wgc(_)))
     }
 
     pub fn release_dxgi_capturer(&mut self) {
-        self.dxgi_capturer = None;
+        self.desktop_capturer = None;
     }
 
     /// Asks the driver to release cached GPU memory (call when idle).
@@ -432,7 +487,7 @@ impl OverlayRenderer {
     }
 
     pub fn has_dxgi_frame(&self) -> bool {
-        self.dxgi_capturer
+        self.desktop_capturer
             .as_ref()
             .and_then(|c| c.bitmap())
             .is_some()
@@ -444,32 +499,33 @@ impl OverlayRenderer {
         timeout_ms: u32,
         ignore_dirty_inside: Option<windows::Win32::Foundation::RECT>,
     ) -> DxgiPollResult {
-        let Some(cap) = self.dxgi_capturer.as_mut() else {
+        let Some(cap) = self.desktop_capturer.as_mut() else {
             return DxgiPollResult::Unavailable;
         };
+        let was_wgc = matches!(cap, DesktopCapturer::Wgc(_));
         match cap.acquire_frame(&self.d3d_context, timeout_ms, ignore_dirty_inside) {
             DxgiAcquireResult::Updated => DxgiPollResult::Updated,
             DxgiAcquireResult::NoChange => DxgiPollResult::NoChange,
             DxgiAcquireResult::AccessLost => {
-                self.dxgi_capturer = None;
-                match DxgiDesktopCapturer::new(&self.d3d_device, &self.d2d_context, mon) {
-                    Ok(mut fresh) => {
+                self.desktop_capturer = None;
+                match self.create_desktop_capturer(mon, was_wgc) {
+                    Some(mut fresh) => {
                         let res = fresh.acquire_frame(&self.d3d_context, 0, None);
-                        self.dxgi_capturer = Some(fresh);
+                        self.desktop_capturer = Some(fresh);
                         match res {
                             DxgiAcquireResult::Updated => DxgiPollResult::Updated,
                             DxgiAcquireResult::NoChange => DxgiPollResult::NoChange,
                             DxgiAcquireResult::AccessLost | DxgiAcquireResult::Error => {
-                                self.dxgi_capturer = None;
+                                self.desktop_capturer = None;
                                 DxgiPollResult::Unavailable
                             }
                         }
                     }
-                    Err(_) => DxgiPollResult::Unavailable,
+                    None => DxgiPollResult::Unavailable,
                 }
             }
             DxgiAcquireResult::Error => {
-                self.dxgi_capturer = None;
+                self.desktop_capturer = None;
                 DxgiPollResult::Unavailable
             }
         }
@@ -503,13 +559,14 @@ impl OverlayRenderer {
         effects: &EffectState,
         mon: &MonitorInfo,
         drawing_mode: bool,
+        custom_cursor_px: Option<(f32, f32)>,
     ) -> Result<()> {
         let w = self.width as f32;
         let h = self.height as f32;
 
         unsafe {
             self.d2d_context.BeginDraw();
-            self.render_scene_onto_context(
+            let mut draw_res = self.render_scene_onto_context(
                 &self.d2d_context,
                 w,
                 h,
@@ -520,11 +577,86 @@ impl OverlayRenderer {
                 engine,
                 effects,
                 mon,
-            )?;
-            self.d2d_context.EndDraw(None, None)?;
+            );
+            if draw_res.is_ok() {
+                if let Some((cx, cy)) = custom_cursor_px {
+                    draw_res = self.draw_crosshair_cursor(&self.d2d_context, cx, cy, mon.dpi_scale);
+                }
+            }
+            let end_res = self.d2d_context.EndDraw(None, None);
+            draw_res?;
+            end_res?;
             let _ = self.swap_chain.Present(0, DXGI_PRESENT(0));
             Ok(())
         }
+    }
+
+    unsafe fn draw_crosshair_cursor(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        cx: f32,
+        cy: f32,
+        dpi_scale: f32,
+    ) -> Result<()> {
+        let dpi = dpi_scale.max(0.5);
+        ctx.SetTransform(&identity_matrix());
+
+        let dark_brush = ctx.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.80,
+            },
+            None,
+        )?;
+        let white_brush = ctx.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.96,
+            },
+            None,
+        )?;
+
+        let arm = 9.0 * dpi;
+        let gap = 2.5 * dpi;
+        let outer_w = 3.0 * dpi;
+        let inner_w = 1.4 * dpi;
+
+        let segments = [
+            (D2D_POINT_2F { x: cx - arm, y: cy }, D2D_POINT_2F { x: cx - gap, y: cy }),
+            (D2D_POINT_2F { x: cx + gap, y: cy }, D2D_POINT_2F { x: cx + arm, y: cy }),
+            (D2D_POINT_2F { x: cx, y: cy - arm }, D2D_POINT_2F { x: cx, y: cy - gap }),
+            (D2D_POINT_2F { x: cx, y: cy + gap }, D2D_POINT_2F { x: cx, y: cy + arm }),
+        ];
+
+        for (p1, p2) in &segments {
+            ctx.DrawLine(*p1, *p2, &dark_brush, outer_w, &self.stroke_style);
+        }
+        for (p1, p2) in &segments {
+            ctx.DrawLine(*p1, *p2, &white_brush, inner_w, &self.stroke_style);
+        }
+
+        let center = D2D_POINT_2F { x: cx, y: cy };
+        ctx.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: center,
+                radiusX: 1.7 * dpi,
+                radiusY: 1.7 * dpi,
+            },
+            &dark_brush,
+        );
+        ctx.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: center,
+                radiusX: 1.0 * dpi,
+                radiusY: 1.0 * dpi,
+            },
+            &white_brush,
+        );
+        Ok(())
     }
 
     /// Renders an offscreen composite screenshot (`width x height` matching `source_rect_local` or `mon`)
@@ -924,7 +1056,7 @@ impl OverlayRenderer {
             let bmp = if effects.freeze_enabled {
                 self.frozen_bitmap.as_ref()
             } else {
-                self.dxgi_capturer
+                self.desktop_capturer
                     .as_ref()
                     .and_then(|c| c.bitmap())
                     .or_else(|| self.snapshot_bitmap.as_ref().map(|(_, _, b)| b))

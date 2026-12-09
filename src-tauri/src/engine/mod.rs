@@ -66,7 +66,7 @@ use super::region_frame::{
 use super::render::{DxgiPollResult, OverlayRenderer};
 use super::screenshot::save_and_copy_screenshot;
 use super::window_capture::{
-    enumerate_bindable_windows, get_window_bounds, SingleWindowCapturer,
+    enumerate_bindable_windows, get_window_bounds, AsyncWindowCapturer,
 };
 use super::windows::{
     enforce_z_order, is_cursor_over_hwnd, set_overlay_click_through,
@@ -98,9 +98,9 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadCursorW, PeekMessageW, PostQuitMessage,
     RegisterClassExW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    CREATESTRUCTW, GWLP_USERDATA, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS,
-    MA_NOACTIVATE, MSG, MSGFLT_ALLOW, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONDOWN,
+    CREATESTRUCTW, GWLP_USERDATA, HCURSOR, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
+    IDC_CROSS, MA_NOACTIVATE, MSG, MSGFLT_ALLOW, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOWNOACTIVATE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUIT,
     WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -144,6 +144,7 @@ struct EngineRuntime {
     lens_frame: Option<LensInteractionWindow>,
     box_select_start: Option<(f32, f32)>,
     stroke_space: StrokeCoordSpace,
+    d2d_draw_cursor_px: Option<(f32, f32)>,
     last_render_at: std::time::Instant,
     last_tick_at: std::time::Instant,
     render_pending: bool,
@@ -159,12 +160,11 @@ struct EngineRuntime {
     bound_window_hwnd: isize,
     bound_window_title: String,
     last_bound_window_bounds: Option<RegionRect>,
-    window_capturer: SingleWindowCapturer,
+    window_capturer: AsyncWindowCapturer,
     available_windows: Vec<BindableWindowInfo>,
     last_screenshot_path: Option<String>,
     last_screenshot_at: u64,
     live_output_dirty: bool,
-    last_window_capture_at: std::time::Instant,
     last_region_ui_sync: std::time::Instant,
     // M4: Palette, Startup & Custom Hotkeys
     palette: Vec<String>,
@@ -414,6 +414,57 @@ impl EngineRuntime {
         is_cursor_over_hwnd(toolbar, pt, 14) || is_cursor_over_hwnd(settings, pt, 8)
     }
 
+    fn should_use_d2d_draw_cursor(&self, pt: POINT) -> bool {
+        if self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.is_using_cursor_free_capture())
+        {
+            return false;
+        }
+        if !(self.drawing_mode || self.effects.spotlight_selecting)
+            || !self.wants_dxgi_desktop_stream()
+            || self.effects.zoom_mode == ZoomMode::Off
+            || self.is_cursor_over_ui(pt)
+        {
+            return false;
+        }
+        if self.drawing_mode
+            && self.effects.zoom_mode == ZoomMode::LocalLens
+            && !self.effects.zoom_closing
+        {
+            if self.lens_drag_in_draw.is_some() {
+                return false;
+            }
+            let mon = self.current_monitor();
+            let lx = (pt.x - mon.x) as f32;
+            let ly = (pt.y - mon.y) as f32;
+            let (dest, _, _) = lens_transform(&mon, &self.effects);
+            if hit_test_lens(dest, self.effects.lens_shape, mon.dpi_scale, lx, ly).is_border_or_grip() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn refresh_d2d_draw_cursor_from_pos(&mut self, apply_os_cursor: bool) -> bool {
+        let mut pt = POINT::default();
+        let next = unsafe {
+            if GetCursorPos(&mut pt).is_ok() && self.should_use_d2d_draw_cursor(pt) {
+                let mon = self.current_monitor();
+                if apply_os_cursor {
+                    SetCursor(HCURSOR::default());
+                }
+                Some(((pt.x - mon.x) as f32, (pt.y - mon.y) as f32))
+            } else {
+                None
+            }
+        };
+        let changed = next != self.d2d_draw_cursor_px;
+        self.d2d_draw_cursor_px = next;
+        changed
+    }
+
     /// Captures a clean monitor frame without the overlay window, uploading it into `snapshot_bitmap`.
     fn capture_clean_zoom_snapshot(&mut self) {
         let mon = self.current_monitor();
@@ -436,6 +487,7 @@ impl EngineRuntime {
 
     /// Synchronizes desktop/window capture pipelines (`LiveDxgi`, `ObsSnapshot`, `Window`) with active modes.
     fn sync_capture_pipeline(&mut self, force_refresh_snapshot: bool) {
+        self.sync_window_capturer_target();
         let want_dxgi = self.wants_dxgi_desktop_stream();
         let want_snap = self.wants_snapshot_fallback();
 
@@ -471,11 +523,13 @@ impl EngineRuntime {
 
             self.set_overlay_capture_excluded(true);
 
+            let prefer_cursor_free = self.effects.zoom_mode != ZoomMode::Off
+                && self.effects.zoom_capture_mode == ZoomCaptureMode::LiveDxgi;
             let dxgi_ok = self
                 .renderer
                 .as_mut()
                 .map(|r| {
-                    if !r.ensure_dxgi_capturer(&mon) {
+                    if !r.ensure_dxgi_capturer(&mon, prefer_cursor_free) {
                         return false;
                     }
                     !matches!(r.poll_dxgi_frame(&mon, 50, None), DxgiPollResult::Unavailable)
@@ -592,15 +646,25 @@ impl EngineRuntime {
     fn render_now(&mut self) {
         let mon = self.current_monitor();
         if let Some(renderer) = self.renderer.as_mut() {
-            if let Err(_err) =
-                renderer.render(&self.annotations, &self.effects, &mon, self.drawing_mode)
-            {
+            if let Err(_err) = renderer.render(
+                &self.annotations,
+                &self.effects,
+                &mon,
+                self.drawing_mode,
+                self.d2d_draw_cursor_px,
+            ) {
                 self.live_output = None;
                 if let Ok(new_renderer) = OverlayRenderer::new(self.hwnd, &mon) {
                     self.renderer = Some(new_renderer);
                     self.sync_capture_pipeline(true);
                     if let Some(r) = self.renderer.as_mut() {
-                        let _ = r.render(&self.annotations, &self.effects, &mon, self.drawing_mode);
+                        let _ = r.render(
+                            &self.annotations,
+                            &self.effects,
+                            &mon,
+                            self.drawing_mode,
+                            self.d2d_draw_cursor_px,
+                        );
                     }
                 }
             }
@@ -675,6 +739,7 @@ impl EngineRuntime {
                 self.annotations.clear();
             }
         }
+        self.refresh_d2d_draw_cursor_from_pos(true);
         self.render_now();
         self.sync_ui();
     }
@@ -705,6 +770,7 @@ impl EngineRuntime {
                 self.sync_capture_pipeline(true);
                 self.sync_lens_interaction_window();
                 self.ensure_toolbar_on_top();
+                self.refresh_d2d_draw_cursor_from_pos(true);
                 self.render_now();
                 self.sync_ui();
             }
@@ -716,6 +782,7 @@ impl EngineRuntime {
                 self.effects.request_close_zoom();
                 self.sync_lens_interaction_window();
                 self.sync_drawing_hotkeys();
+                self.refresh_d2d_draw_cursor_from_pos(true);
                 self.render_now();
                 self.sync_ui();
             }
@@ -758,6 +825,7 @@ impl EngineRuntime {
             self.sync_capture_pipeline(true);
         }
         self.sync_hooks();
+        self.refresh_d2d_draw_cursor_from_pos(true);
         self.render_now();
         self.sync_ui();
     }
@@ -780,6 +848,7 @@ impl EngineRuntime {
             self.refresh_input_capture_state();
         }
         self.sync_hooks();
+        self.refresh_d2d_draw_cursor_from_pos(true);
         self.render_now();
         self.sync_ui();
     }
@@ -797,6 +866,7 @@ impl EngineRuntime {
             register_escape_hotkey(self.hwnd);
         }
         self.sync_hooks();
+        self.refresh_d2d_draw_cursor_from_pos(true);
         self.render_now();
         self.sync_ui();
     }
@@ -813,6 +883,7 @@ impl EngineRuntime {
         self.refresh_input_capture_state();
         self.sync_lens_interaction_window();
         self.sync_hooks();
+        self.refresh_d2d_draw_cursor_from_pos(true);
         self.render_now();
         self.sync_ui();
     }
@@ -829,7 +900,18 @@ impl EngineRuntime {
             self.bound_window_hwnd = 0;
             self.bound_window_title.clear();
             self.last_bound_window_bounds = None;
+            self.sync_window_capturer_target();
         }
+    }
+
+    fn sync_window_capturer_target(&self) {
+        let target = if self.live_share_mode == LiveShareMode::Window && !self.effects.freeze_enabled
+        {
+            self.bound_window_hwnd
+        } else {
+            0
+        };
+        self.window_capturer.set_target(target);
     }
 
     fn ensure_live_output_window(&mut self) -> bool {
@@ -857,27 +939,23 @@ impl EngineRuntime {
         }
     }
 
-    fn capture_bound_window_once(&mut self) -> bool {
+    fn drain_captured_window_frame(&mut self) -> bool {
         if self.bound_window_hwnd == 0 {
             return false;
         }
-        let target = HWND(self.bound_window_hwnd as *mut _);
-        if let Some((w, h, bgra)) = self.window_capturer.capture(target) {
-            let (bx, by) = get_window_bounds(target)
-                .or(self.last_bound_window_bounds)
-                .map(|b| (b.x, b.y))
-                .unwrap_or((0, 0));
-            self.last_bound_window_bounds = Some(RegionRect {
-                x: bx,
-                y: by,
-                width: w.max(1) as i32,
-                height: h.max(1) as i32,
-            });
-            if let Some(renderer) = self.renderer.as_mut() {
-                return renderer.update_window_bitmap(w, h, bgra).is_ok();
-            }
-        }
-        false
+        let Some(frame) = self.window_capturer.take_latest_frame(self.bound_window_hwnd) else {
+            return false;
+        };
+        self.last_bound_window_bounds = Some(frame.bounds);
+        let ok = if let Some(renderer) = self.renderer.as_mut() {
+            renderer
+                .update_window_bitmap(frame.width, frame.height, &frame.bgra)
+                .is_ok()
+        } else {
+            false
+        };
+        self.window_capturer.recycle_buffer(frame.bgra);
+        ok
     }
 
     fn set_live_share_mode(&mut self, mode: LiveShareMode) {
@@ -926,8 +1004,9 @@ impl EngineRuntime {
             self.live_output_dirty = false;
         } else {
             self.dxgi_fallback_active = false;
+            self.sync_window_capturer_target();
             if mode == LiveShareMode::Window {
-                let _ = self.capture_bound_window_once();
+                let _ = self.drain_captured_window_frame();
             }
             if self.ensure_live_output_window() {
                 if let Some(out) = self.live_output.as_mut() {
@@ -1001,7 +1080,7 @@ impl EngineRuntime {
                 (Some(src), false)
             }
             LiveShareMode::Window if self.bound_window_hwnd != 0 => {
-                let _ = self.capture_bound_window_once();
+                let _ = self.drain_captured_window_frame();
                 let (src, use_w) = self.compute_live_output_source(&mon);
                 (Some(src), use_w)
             }
@@ -1189,6 +1268,7 @@ impl EngineRuntime {
                     self.effects.zoom_capture_mode = mode;
                     self.dxgi_fallback_active = false;
                     self.sync_capture_pipeline(true);
+                    self.refresh_d2d_draw_cursor_from_pos(true);
                     self.render_now();
                     self.persist_config();
                     self.sync_ui();
@@ -1316,7 +1396,8 @@ impl EngineRuntime {
                     if self.live_share_mode != LiveShareMode::Window {
                         self.set_live_share_mode(LiveShareMode::Window);
                     } else {
-                        let _ = self.capture_bound_window_once();
+                        self.sync_window_capturer_target();
+                        let _ = self.drain_captured_window_frame();
                         self.live_output_dirty = true;
                         self.render_live_output_now();
                         self.sync_ui();
@@ -1709,6 +1790,7 @@ impl EngineRuntime {
         }
 
         if self.effects.spotlight_selecting && self.is_dragging {
+            let _ = self.refresh_d2d_draw_cursor_from_pos(false);
             if let Some((sx, sy)) = self.box_select_start {
                 let pt = self.pointer_screen_norm(lparam);
                 self.effects.draft_spotlight = Some(NormRect::new(sx, sy, pt.x, pt.y));
@@ -1718,8 +1800,14 @@ impl EngineRuntime {
         }
 
         if !self.drawing_mode || !self.is_dragging {
+            if (self.drawing_mode || self.effects.spotlight_selecting)
+                && self.refresh_d2d_draw_cursor_from_pos(false)
+            {
+                self.render_throttled();
+            }
             return;
         }
+        let _ = self.refresh_d2d_draw_cursor_from_pos(false);
         let (vx, vy) = self.pointer_visual_px(lparam);
         let pt = self.map_visual_to_desktop_norm(vx, vy, self.stroke_space);
         let mon = self.current_monitor();
@@ -1752,6 +1840,7 @@ impl EngineRuntime {
             }
             self.sync_lens_interaction_window();
             self.persist_config();
+            self.refresh_d2d_draw_cursor_from_pos(true);
             self.render_now();
             self.sync_ui();
             return;
@@ -1948,11 +2037,7 @@ impl EngineRuntime {
 
         let mut window_updated = false;
         if self.live_share_mode == LiveShareMode::Window && !self.effects.freeze_enabled {
-            // PrintWindow is synchronous and expensive: cap at ~30fps regardless of refresh rate.
-            if self.last_window_capture_at.elapsed() >= std::time::Duration::from_millis(33) {
-                self.last_window_capture_at = std::time::Instant::now();
-                window_updated = self.capture_bound_window_once();
-            }
+            window_updated = self.drain_captured_window_frame();
         }
 
         let mut pt = POINT::default();
@@ -1984,9 +2069,20 @@ impl EngineRuntime {
             self.sync_ui();
         }
 
+        let next_cursor = if self.should_use_d2d_draw_cursor(pt) {
+            Some(((pt.x - mon.x) as f32, (pt.y - mon.y) as f32))
+        } else {
+            None
+        };
+        let cursor_changed = next_cursor != self.d2d_draw_cursor_px;
+        if cursor_changed {
+            self.d2d_draw_cursor_px = next_cursor;
+        }
+
         let overlay_needs_render = self.render_pending
             || anim_step.dirty
             || anim_step.zoom_closed
+            || cursor_changed
             || (desktop_updated && self.effects.zoom_mode != ZoomMode::Off);
 
         if overlay_needs_render {
@@ -2090,6 +2186,7 @@ pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
                 lens_frame: None,
                 box_select_start: None,
                 stroke_space: StrokeCoordSpace::Screen1x,
+                d2d_draw_cursor_px: None,
                 last_render_at: now,
                 last_tick_at: now,
                 render_pending: false,
@@ -2104,12 +2201,11 @@ pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
                 bound_window_hwnd: 0,
                 bound_window_title: String::new(),
                 last_bound_window_bounds: None,
-                window_capturer: SingleWindowCapturer::new(),
+                window_capturer: AsyncWindowCapturer::new(),
                 available_windows: enumerate_bindable_windows(),
                 last_screenshot_path: None,
                 last_screenshot_at: 0,
                 live_output_dirty: false,
-                last_window_capture_at: now,
                 last_region_ui_sync: now,
                 palette: cfg.palette,
                 launch_at_startup: cfg.launch_at_startup,
@@ -2301,7 +2397,10 @@ unsafe extern "system" fn overlay_wnd_proc(
                 }
             }
             if runtime.drawing_mode || runtime.effects.spotlight_selecting {
-                if let Ok(cur) = LoadCursorW(None, IDC_CROSS) {
+                let mut pt = POINT::default();
+                if GetCursorPos(&mut pt).is_ok() && runtime.should_use_d2d_draw_cursor(pt) {
+                    SetCursor(HCURSOR::default());
+                } else if let Ok(cur) = LoadCursorW(None, IDC_CROSS) {
                     SetCursor(cur);
                 }
             } else if let Ok(cur) = LoadCursorW(None, IDC_ARROW) {
@@ -2339,6 +2438,7 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_DESTROY => {
             runtime.quit_requested = true;
+            runtime.window_capturer.shutdown();
             runtime.live_output = None;
             runtime.region_frame = None;
             runtime.lens_frame = None;

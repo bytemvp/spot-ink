@@ -15,6 +15,7 @@ import {
   GripVertical,
   Highlighter,
   Minus,
+  Monitor,
   Pen,
   Pin,
   PinOff,
@@ -30,6 +31,7 @@ import {
   Sun,
   Trash2,
   Undo2,
+  Zap,
 } from "lucide-react";
 import { api, RegionAspectPreset, ToolKind } from "../../ipc/bridge";
 import { useMarkerStore } from "../../stores/useMarkerStore";
@@ -615,11 +617,40 @@ export const ToolbarApp: React.FC = () => {
                     </>
                   )}
                 </button>
+                <button
+                  onClick={() =>
+                    store.setZoomCaptureMode(
+                      store.zoom_capture_mode === "live_dxgi" ? "obs_snapshot" : "live_dxgi"
+                    )
+                  }
+                  className={`toolbar-btn flex items-center gap-0.5 px-1 py-0.5 rounded-md text-[10px] font-medium border-l border-sky-300/70 dark:border-sky-400/25 ml-0.5 pl-1.5 ${
+                    store.zoom_capture_mode === "live_dxgi"
+                      ? "bg-sky-200/75 text-sky-800 dark:bg-sky-500/30 dark:text-sky-100"
+                      : "bg-violet-100 text-violet-700 dark:bg-violet-500/25 dark:text-violet-200"
+                  }`}
+                  title={
+                    store.zoom_capture_mode === "live_dxgi"
+                      ? "当前：实时动态（60fps 实时刷新，适合本地演示或配合「直播共享窗口」）。点击切换为「录屏兼容」以便直接共享整个屏幕时观众可见"
+                      : "当前：录屏兼容（静态快照，直接共享整个屏幕 / OBS 显示器采集时观众可见，画面变化后可点右侧刷新）。点击切换为「实时动态」"
+                  }
+                >
+                  {store.zoom_capture_mode === "live_dxgi" ? (
+                    <>
+                      <Zap className="w-3 h-3" />
+                      {!isVertical && <span>动态</span>}
+                    </>
+                  ) : (
+                    <>
+                      <Monitor className="w-3 h-3" />
+                      {!isVertical && <span>录屏</span>}
+                    </>
+                  )}
+                </button>
                 {!store.freeze_enabled && store.zoom_capture_mode === "obs_snapshot" && (
                   <button
                     onClick={() => store.refreshZoomSnapshot()}
                     className="toolbar-btn p-1 rounded-md text-violet-700 hover:bg-violet-200/70 dark:text-violet-200 dark:hover:bg-violet-500/25"
-                    title={`刷新背景画面 (${hk("refresh_zoom_snapshot", "Ctrl+Shift+R")})`}
+                    title={`刷新放大底图 (${hk("refresh_zoom_snapshot", "Ctrl+Shift+R")})`}
                   >
                     <RefreshCw className="w-3 h-3" />
                   </button>

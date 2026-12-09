@@ -2,6 +2,7 @@ use crate::engine::annotation::AnnotationEngine;
 use crate::engine::effects::EffectState;
 use crate::engine::render::OverlayRenderer;
 use crate::state::{MonitorInfo, RegionRect, WM_APP_LIVE_OUTPUT_CLOSED};
+use std::time::{Duration, Instant};
 use windows::core::{w, Interface, Result};
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -29,10 +30,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GetClientRect, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    IsIconic, IsWindowVisible, IsZoomed, PostMessageW, RegisterClassExW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA, GWL_EXSTYLE,
-    GW_HWNDNEXT, GW_HWNDPREV, HWND_BOTTOM, HWND_NOTOPMOST, LR_DEFAULTCOLOR, SC_MINIMIZE,
-    SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    IsHungAppWindow, IsIconic, IsWindowVisible, IsZoomed, PostMessageW, RegisterClassExW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA,
+    GWL_EXSTYLE, GW_HWNDNEXT, GW_HWNDPREV, HWND_BOTTOM, HWND_NOTOPMOST, LR_DEFAULTCOLOR,
+    SC_MINIMIZE, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
     SW_SHOWNOACTIVATE, WM_CLOSE, WM_CREATE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_SIZE,
     WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
@@ -59,6 +60,8 @@ pub struct LiveOutputWindow {
     height: u32,
     visible: bool,
     last_source_size: Option<(u32, u32)>,
+    last_adapt_at: Option<Instant>,
+    last_restore_attempt_at: Option<Instant>,
 }
 
 impl LiveOutputWindow {
@@ -152,46 +155,61 @@ impl LiveOutputWindow {
             let cw = (client.right - client.left).max(1) as u32;
             let ch = (client.bottom - client.top).max(1) as u32;
 
-            let d2d_device = renderer.d2d_device();
-            let d2d_context = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            d2d_context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            let init_res: Result<Self> = (|| {
+                let d2d_device = renderer.d2d_device();
+                let d2d_context = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+                d2d_context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-            let dxgi_device: IDXGIDevice = renderer.d3d_device().cast()?;
-            let dxgi_adapter = dxgi_device.GetAdapter()?;
-            let dxgi_factory: IDXGIFactory2 = dxgi_adapter.GetParent()?;
+                let dxgi_device: IDXGIDevice = renderer.d3d_device().cast()?;
+                let dxgi_adapter = dxgi_device.GetAdapter()?;
+                let dxgi_factory: IDXGIFactory2 = dxgi_adapter.GetParent()?;
 
-            let swap_desc = DXGI_SWAP_CHAIN_DESC1 {
-                Width: cw,
-                Height: ch,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                Stereo: false.into(),
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
-                Scaling: DXGI_SCALING_STRETCH,
-                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-                Flags: 0,
-            };
-            let swap_chain =
-                dxgi_factory.CreateSwapChainForHwnd(renderer.d3d_device(), hwnd, &swap_desc, None, None)?;
+                let swap_desc = DXGI_SWAP_CHAIN_DESC1 {
+                    Width: cw,
+                    Height: ch,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    Stereo: false.into(),
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                    BufferCount: 2,
+                    Scaling: DXGI_SCALING_STRETCH,
+                    SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                    AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                    Flags: 0,
+                };
+                let swap_chain = dxgi_factory.CreateSwapChainForHwnd(
+                    renderer.d3d_device(),
+                    hwnd,
+                    &swap_desc,
+                    None,
+                    None,
+                )?;
 
-            let mut out = Self {
-                hwnd,
-                wnd_state,
-                d2d_context,
-                swap_chain,
-                target_bitmap: None,
-                width: cw,
-                height: ch,
-                visible: false,
-                last_source_size: Some((region.width.max(1) as u32, region.height.max(1) as u32)),
-            };
-            out.bind_backbuffer()?;
-            Ok(out)
+                let mut out = Self {
+                    hwnd,
+                    wnd_state,
+                    d2d_context,
+                    swap_chain,
+                    target_bitmap: None,
+                    width: cw,
+                    height: ch,
+                    visible: false,
+                    last_source_size: Some((region.width.max(1) as u32, region.height.max(1) as u32)),
+                    last_adapt_at: None,
+                    last_restore_attempt_at: None,
+                };
+                out.bind_backbuffer()?;
+                Ok(out)
+            })();
+
+            if init_res.is_err() {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(hwnd);
+            }
+            init_res
         }
     }
 
@@ -238,7 +256,7 @@ impl LiveOutputWindow {
         };
         if let Some((w, h)) = target {
             if w != self.width || h != self.height {
-                unsafe {
+                let resize_res = unsafe {
                     self.d2d_context.SetTarget(None);
                     self.target_bitmap = None;
                     self.swap_chain.ResizeBuffers(
@@ -247,7 +265,11 @@ impl LiveOutputWindow {
                         h,
                         DXGI_FORMAT_B8G8R8A8_UNORM,
                         DXGI_SWAP_CHAIN_FLAG(0),
-                    )?;
+                    )
+                };
+                if let Err(err) = resize_res {
+                    let _ = self.bind_backbuffer();
+                    return Err(err);
                 }
                 self.width = w;
                 self.height = h;
@@ -260,17 +282,24 @@ impl LiveOutputWindow {
     fn ensure_not_iconic_at_bottom(&mut self) -> bool {
         unsafe {
             if self.wnd_state.minimized_externally || IsIconic(self.hwnd).as_bool() {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    HWND_BOTTOM,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-                self.wnd_state.minimized_externally = false;
+                let allow_restore = self
+                    .last_restore_attempt_at
+                    .map(|t| t.elapsed() >= Duration::from_millis(500))
+                    .unwrap_or(true);
+                if allow_restore {
+                    self.last_restore_attempt_at = Some(Instant::now());
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_BOTTOM,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                    self.wnd_state.minimized_externally = false;
+                }
             }
             !IsIconic(self.hwnd).as_bool()
         }
@@ -331,7 +360,10 @@ impl LiveOutputWindow {
                 Ok(w) => w,
                 Err(_) => return false,
             };
-            while !cur.0.is_null() {
+            for _ in 0..256 {
+                if cur.0.is_null() || cur == self.hwnd {
+                    break;
+                }
                 if IsWindowVisible(cur).as_bool() && !IsIconic(cur).as_bool() {
                     let ex_style = GetWindowLongPtrW(cur, GWL_EXSTYLE) as u32;
                     if (ex_style & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0)) == 0 {
@@ -382,6 +414,7 @@ impl LiveOutputWindow {
 
     pub fn reset_source_size_tracking(&mut self) {
         self.last_source_size = None;
+        self.last_adapt_at = None;
     }
 
     /// Resizes the output window proportionally when the shared source dimensions change,
@@ -398,6 +431,9 @@ impl LiveOutputWindow {
         if !self.visible
             || self.wnd_state.in_size_move
             || self.last_source_size == Some((src_w, src_h))
+            || self
+                .last_adapt_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(120))
             || unsafe { IsZoomed(self.hwnd).as_bool() }
         {
             return;
@@ -489,6 +525,7 @@ impl LiveOutputWindow {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            self.last_adapt_at = Some(Instant::now());
             self.last_source_size = Some((src_w, src_h));
         }
     }
@@ -537,7 +574,7 @@ impl LiveOutputWindow {
         let out_h = self.height as f32;
         unsafe {
             self.d2d_context.BeginDraw();
-            renderer.render_scene_onto_context(
+            let draw_res = renderer.render_scene_onto_context(
                 &self.d2d_context,
                 out_w,
                 out_h,
@@ -548,8 +585,10 @@ impl LiveOutputWindow {
                 engine,
                 effects,
                 mon,
-            )?;
-            self.d2d_context.EndDraw(None, None)?;
+            );
+            let end_res = self.d2d_context.EndDraw(None, None);
+            draw_res?;
+            end_res?;
             let _ = self.swap_chain.Present(0, DXGI_PRESENT(0));
         }
         Ok(())
@@ -561,6 +600,7 @@ impl Drop for LiveOutputWindow {
         unsafe {
             self.d2d_context.SetTarget(None);
             self.target_bitmap = None;
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);
         }
     }
@@ -679,8 +719,15 @@ fn compute_initial_output_rect(
 
 unsafe fn find_top_activatable_window(exclude: HWND) -> Option<HWND> {
     let mut cur = GetTopWindow(None).ok()?;
-    while !cur.0.is_null() {
-        if cur != exclude && IsWindowVisible(cur).as_bool() && !IsIconic(cur).as_bool() {
+    for _ in 0..256 {
+        if cur.0.is_null() {
+            break;
+        }
+        if cur != exclude
+            && IsWindowVisible(cur).as_bool()
+            && !IsIconic(cur).as_bool()
+            && !IsHungAppWindow(cur).as_bool()
+        {
             let ex_style = GetWindowLongPtrW(cur, GWL_EXSTYLE) as u32;
             let no_activate = (ex_style & WS_EX_NOACTIVATE.0) != 0;
             let pure_tool =

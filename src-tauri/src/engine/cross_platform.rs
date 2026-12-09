@@ -352,7 +352,7 @@ impl CrossPlatformRuntime {
             }
             EngineCommand::SetZoomMode(mode) => {
                 self.effects.zoom_mode = mode;
-                self.effects.zoom_locked = mode == ZoomMode::LocalLens;
+                self.effects.zoom_locked = false;
             }
             EngineCommand::SetZoomCaptureMode(mode) => {
                 self.effects.zoom_capture_mode = mode;

@@ -27,7 +27,7 @@ const HOTKEY_FIELDS: { action: string; desc: string }[] = [
   { action: "zoom_in", desc: "增大放大倍率（1.25x–6.0x）" },
   { action: "zoom_out", desc: "减小放大倍率（1.25x–6.0x）" },
   { action: "toggle_zoom_lock", desc: "切换放大视窗「固定 / 跟随光标」" },
-  { action: "refresh_zoom_snapshot", desc: "OBS 兼容放大模式下刷新背景画面" },
+  { action: "refresh_zoom_snapshot", desc: "录屏兼容（静态快照）模式下刷新放大底图" },
   { action: "toggle_freeze", desc: "一键定格 / 恢复当前屏幕画面" },
   { action: "toggle_spotlight", desc: "开启 / 关闭聚光灯聚焦" },
   { action: "spotlight_box", desc: "框选固定聚光灯区域 / 恢复跟随" },
@@ -521,9 +521,9 @@ export const SettingsApp: React.FC = () => {
 
         <label className="flex items-center justify-between py-1 cursor-pointer">
           <div>
-            <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">固定放大视窗位置（关闭则为跟随光标）</div>
+            <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">固定放大视窗位置（默认关闭，跟随鼠标）</div>
             <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              默认固定在打开位置，支持直接拖拽移动、拉边角调尺寸与滚轮调倍率；进入标注时也会自动固定以便精准落笔
+              开启放大镜时默认跟随鼠标移动；勾选固定后可直接在屏幕上拖拽移动与拉边角调尺寸，进入标注时也会自动固定以便精准落笔
             </div>
           </div>
           <input
@@ -597,32 +597,67 @@ export const SettingsApp: React.FC = () => {
           </div>
         )}
 
-        <div className="flex items-center justify-between pt-1 border-t border-zinc-200 dark:border-white/5">
-          <div>
-            <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">实时放大采集引擎</div>
-            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              GPU 实时动态支持 60–144fps 视频与动画放大；直播使用 OBS 显示器采集时请切换为 OBS 兼容模式
-            </div>
+        <div className="space-y-2 pt-2 border-t border-zinc-200 dark:border-white/5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">放大镜采集模式</span>
+            <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              按使用场景切换：实时画面 vs 直接录屏可见
+            </span>
           </div>
-          <div className="flex gap-1.5 shrink-0 ml-3">
+          <div className="grid grid-cols-2 gap-2">
             {(
               [
-                { id: "live_dxgi", label: "60fps GPU 实时动态" },
-                { id: "obs_snapshot", label: "OBS 显示器采集兼容" },
+                {
+                  id: "live_dxgi",
+                  title: "实时动态（推荐）",
+                  badge: "60fps 实时",
+                  desc: "视频、滚动与动画实时放大；适合本地演示，或配合「直播共享窗口」供 OBS/抖音窗口采集。直接共享整个屏幕时会被防捕获隐藏。",
+                  activeClass:
+                    "bg-sky-50 border-sky-500 text-sky-900 dark:bg-sky-500/20 dark:border-sky-400/60 dark:text-sky-100",
+                  badgeClass:
+                    "bg-sky-600 text-white dark:bg-sky-500",
+                },
+                {
+                  id: "obs_snapshot",
+                  title: "录屏兼容（静态快照）",
+                  badge: "全屏共享可见",
+                  desc: "直接用 OBS 显示器采集或腾讯会议/飞书「共享整个屏幕」时选用，观众可直接看到放大镜与标注；画面变化后点刷新或按 Ctrl+Shift+R 更新。",
+                  activeClass:
+                    "bg-violet-50 border-violet-500 text-violet-900 dark:bg-violet-500/20 dark:border-violet-400/60 dark:text-violet-100",
+                  badgeClass:
+                    "bg-violet-600 text-white dark:bg-violet-500",
+                },
               ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                onClick={() => store.setZoomCaptureMode(opt.id)}
-                className={`px-2.5 py-1 rounded-lg text-xs ${
-                  store.zoom_capture_mode === opt.id
-                    ? "bg-sky-600 text-white"
-                    : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+            ).map((opt) => {
+              const active = store.zoom_capture_mode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  onClick={() => store.setZoomCaptureMode(opt.id)}
+                  className={`p-2.5 rounded-lg border text-left transition-all space-y-1 ${
+                    active
+                      ? opt.activeClass
+                      : "bg-zinc-50 border-zinc-200 text-zinc-700 hover:border-zinc-400 dark:bg-zinc-950/50 dark:border-white/10 dark:text-zinc-300 dark:hover:border-white/25"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-xs font-medium">{opt.title}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                        active
+                          ? opt.badgeClass
+                          : "bg-zinc-200 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                      }`}
+                    >
+                      {opt.badge}
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    {opt.desc}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </div>
 

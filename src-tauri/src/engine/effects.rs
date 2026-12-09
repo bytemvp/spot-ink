@@ -488,7 +488,7 @@ impl EffectState {
             zoom_capture_mode: ZoomCaptureMode::LiveDxgi,
             target_zoom_factor: 2.5,
             current_zoom_factor: 2.5,
-            zoom_locked: true,
+            zoom_locked: false,
             lens_size: 380.0,
             lens_width: 480.0,
             lens_height: 320.0,
@@ -519,7 +519,7 @@ impl EffectState {
         let cy = cursor_norm.1.clamp(0.0, 1.0);
         self.zoom_mode = ZoomMode::LocalLens;
         self.zoom_closing = false;
-        self.zoom_locked = true;
+        self.zoom_locked = false;
         self.cursor_norm = (cx, cy);
         self.lens_norm = (cx, cy);
         self.zoom_open_progress = 0.0;
@@ -827,7 +827,7 @@ mod tests {
         eff.target_zoom_factor = 3.0;
         eff.open_zoom((0.4, 0.6));
         assert_eq!(eff.zoom_mode, ZoomMode::LocalLens);
-        assert!(eff.zoom_locked);
+        assert!(!eff.zoom_locked);
         assert!((eff.current_zoom_factor - 1.0).abs() < 1e-4);
         assert!((eff.zoom_open_progress - 0.0).abs() < 1e-4);
 

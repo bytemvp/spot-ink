@@ -1,5 +1,8 @@
 use crate::state::{BindableWindowInfo, RegionRect};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
@@ -15,8 +18,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 #[link(name = "user32")]
@@ -35,7 +38,10 @@ pub fn enumerate_bindable_windows() -> Vec<BindableWindowInfo> {
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ctx = &mut *(lparam.0 as *mut EnumCtx);
-        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        if !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || IsHungAppWindow(hwnd).as_bool()
+        {
             return BOOL(1);
         }
 
@@ -171,6 +177,14 @@ pub fn get_window_bounds(hwnd: HWND) -> Option<RegionRect> {
     }
 }
 
+pub struct CapturedWindowFrame {
+    pub hwnd_raw: isize,
+    pub bounds: RegionRect,
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
 /// Persistent DIB-backed single-window capturer using `PrintWindow(PW_RENDERFULLCONTENT)`.
 /// Crops invisible DWM shadow padding so pixels align 1:1 with `DWMWA_EXTENDED_FRAME_BOUNDS`.
 pub struct SingleWindowCapturer {
@@ -180,7 +194,6 @@ pub struct SingleWindowCapturer {
     bits_ptr: *mut u8,
     dib_w: i32,
     dib_h: i32,
-    cropped_bgra: Vec<u8>,
 }
 
 impl SingleWindowCapturer {
@@ -192,7 +205,6 @@ impl SingleWindowCapturer {
             bits_ptr: null_mut(),
             dib_w: 0,
             dib_h: 0,
-            cropped_bgra: Vec::new(),
         }
     }
 
@@ -274,13 +286,20 @@ impl SingleWindowCapturer {
 
     pub fn release(&mut self) {
         self.release_dib();
-        self.cropped_bgra.clear();
-        self.cropped_bgra.shrink_to_fit();
     }
 
-    /// Captures `hwnd` cleanly even if obscured by other windows or desktop popups.
-    /// Returns `(visible_width, visible_height, top_down_opaque_bgra)`.
-    pub fn capture(&mut self, hwnd: HWND) -> Option<(u32, u32, &[u8])> {
+    /// Captures `hwnd` cleanly into `out_bgra` even if obscured by other windows or desktop popups.
+    /// Returns `(visible_bounds, visible_width, visible_height)`.
+    pub fn capture_into(
+        &mut self,
+        hwnd: HWND,
+        out_bgra: &mut Vec<u8>,
+    ) -> Option<(RegionRect, u32, u32)> {
+        unsafe {
+            if IsHungAppWindow(hwnd).as_bool() {
+                return None;
+            }
+        }
         let ext = get_window_bounds(hwnd)?;
         unsafe {
             let mut wr = RECT::default();
@@ -303,21 +322,27 @@ impl SingleWindowCapturer {
             let out_w = ext.width.clamp(1, wr_w - crop_x) as usize;
             let out_h = ext.height.clamp(1, wr_h - crop_y) as usize;
 
-            self.cropped_bgra.resize(out_w * out_h * 4, 255);
+            out_bgra.resize(out_w * out_h * 4, 255);
             let src_stride = (wr_w as usize) * 4;
             let dst_stride = out_w * 4;
 
             for row in 0..out_h {
                 let src_off = ((crop_y as usize + row) * src_stride) + (crop_x as usize) * 4;
                 let dst_off = row * dst_stride;
-                let dst_row = &mut self.cropped_bgra[dst_off..dst_off + dst_stride];
+                let dst_row = &mut out_bgra[dst_off..dst_off + dst_stride];
                 dst_row.copy_from_slice(&raw_slice[src_off..src_off + dst_stride]);
                 for px in dst_row.as_chunks_mut::<4>().0 {
                     px[3] = 255;
                 }
             }
 
-            Some((out_w as u32, out_h as u32, &self.cropped_bgra))
+            let bounds = RegionRect {
+                x: ext.x,
+                y: ext.y,
+                width: out_w as i32,
+                height: out_h as i32,
+            };
+            Some((bounds, out_w as u32, out_h as u32))
         }
     }
 }
@@ -325,5 +350,221 @@ impl SingleWindowCapturer {
 impl Drop for SingleWindowCapturer {
     fn drop(&mut self) {
         self.release_dib();
+    }
+}
+
+struct CaptureSlot {
+    latest: Option<CapturedWindowFrame>,
+    spare_buf: Vec<u8>,
+}
+
+struct AsyncCaptureShared {
+    target_hwnd: AtomicIsize,
+    shutdown: AtomicBool,
+    wake: (Mutex<u64>, Condvar),
+    slot: Mutex<CaptureSlot>,
+}
+
+/// Runs `PrintWindow` on a dedicated background thread so a hung or slow external target
+/// window can never block the UI / overlay message loop (`AppHangXProcB1`).
+pub struct AsyncWindowCapturer {
+    shared: Arc<AsyncCaptureShared>,
+}
+
+impl AsyncWindowCapturer {
+    pub fn new() -> Self {
+        let shared = Arc::new(AsyncCaptureShared {
+            target_hwnd: AtomicIsize::new(0),
+            shutdown: AtomicBool::new(false),
+            wake: (Mutex::new(0), Condvar::new()),
+            slot: Mutex::new(CaptureSlot {
+                latest: None,
+                spare_buf: Vec::new(),
+            }),
+        });
+
+        let worker_shared = shared.clone();
+        let _ = std::thread::Builder::new()
+            .name("spotink-window-capturer".to_string())
+            .spawn(move || {
+                let mut capturer = SingleWindowCapturer::new();
+                loop {
+                    if worker_shared.shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let target = worker_shared.target_hwnd.load(Ordering::SeqCst);
+                    if target == 0 {
+                        capturer.release();
+                        let guard = worker_shared
+                            .wake
+                            .0
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let _unused = worker_shared.wake.1.wait_while(guard, |_| {
+                            !worker_shared.shutdown.load(Ordering::SeqCst)
+                                && worker_shared.target_hwnd.load(Ordering::SeqCst) == 0
+                        });
+                        continue;
+                    }
+
+                    let started = Instant::now();
+                    let gen = *worker_shared
+                        .wake
+                        .0
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let mut buf = {
+                        let mut slot = worker_shared
+                            .slot
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        std::mem::take(&mut slot.spare_buf)
+                    };
+
+                    let captured = capturer.capture_into(HWND(target as *mut _), &mut buf);
+                    {
+                        let mut slot = worker_shared
+                            .slot
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if let Some((bounds, w, h)) = captured {
+                            if worker_shared.target_hwnd.load(Ordering::SeqCst) == target
+                                && !worker_shared.shutdown.load(Ordering::SeqCst)
+                            {
+                                let frame = CapturedWindowFrame {
+                                    hwnd_raw: target,
+                                    bounds,
+                                    width: w,
+                                    height: h,
+                                    bgra: buf,
+                                };
+                                if let Some(prev) = slot.latest.replace(frame) {
+                                    slot.spare_buf = prev.bgra;
+                                }
+                            } else {
+                                if worker_shared.target_hwnd.load(Ordering::SeqCst) == 0 {
+                                    buf.clear();
+                                    buf.shrink_to_fit();
+                                }
+                                slot.spare_buf = buf;
+                            }
+                        } else {
+                            if worker_shared.target_hwnd.load(Ordering::SeqCst) == 0 {
+                                buf.clear();
+                                buf.shrink_to_fit();
+                            }
+                            slot.spare_buf = buf;
+                        }
+                    }
+
+                    let wait_dur = Duration::from_millis(33).saturating_sub(started.elapsed());
+                    if !wait_dur.is_zero() {
+                        let guard = worker_shared
+                            .wake
+                            .0
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let _ = worker_shared.wake.1.wait_timeout_while(guard, wait_dur, |g| {
+                            *g == gen
+                                && !worker_shared.shutdown.load(Ordering::SeqCst)
+                                && worker_shared.target_hwnd.load(Ordering::SeqCst) == target
+                        });
+                    }
+                }
+            });
+
+        Self { shared }
+    }
+
+    pub fn set_target(&self, hwnd_raw: isize) {
+        let prev = self.shared.target_hwnd.swap(hwnd_raw, Ordering::SeqCst);
+        if prev != hwnd_raw {
+            if let Ok(mut slot) = self.shared.slot.lock() {
+                if hwnd_raw == 0 {
+                    slot.latest = None;
+                    slot.spare_buf.clear();
+                    slot.spare_buf.shrink_to_fit();
+                } else if slot
+                    .latest
+                    .as_ref()
+                    .is_some_and(|f| f.hwnd_raw != hwnd_raw)
+                {
+                    if let Some(stale) = slot.latest.take() {
+                        slot.spare_buf = stale.bgra;
+                    }
+                }
+            }
+            if let Ok(mut g) = self.shared.wake.0.lock() {
+                *g = g.wrapping_add(1);
+                self.shared.wake.1.notify_one();
+            }
+        }
+    }
+
+    pub fn release(&self) {
+        self.set_target(0);
+        if let Ok(mut slot) = self.shared.slot.lock() {
+            slot.latest = None;
+            slot.spare_buf.clear();
+            slot.spare_buf.shrink_to_fit();
+        }
+    }
+
+    pub fn take_latest_frame(&self, expected_hwnd: isize) -> Option<CapturedWindowFrame> {
+        let mut slot = self.shared.slot.lock().ok()?;
+        let frame = slot.latest.take()?;
+        if frame.hwnd_raw == expected_hwnd {
+            Some(frame)
+        } else {
+            slot.spare_buf = frame.bgra;
+            None
+        }
+    }
+
+    pub fn recycle_buffer(&self, mut buf: Vec<u8>) {
+        if self.shared.target_hwnd.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        if let Ok(mut slot) = self.shared.slot.lock() {
+            if slot.spare_buf.is_empty() || slot.spare_buf.capacity() < buf.capacity() {
+                buf.clear();
+                slot.spare_buf = buf;
+            }
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.shared.target_hwnd.store(0, Ordering::SeqCst);
+        self.shared.shutdown.store(true, Ordering::SeqCst);
+        if let Ok(mut slot) = self.shared.slot.lock() {
+            slot.latest = None;
+            slot.spare_buf.clear();
+            slot.spare_buf.shrink_to_fit();
+        }
+        if let Ok(mut g) = self.shared.wake.0.lock() {
+            *g = g.wrapping_add(1);
+            self.shared.wake.1.notify_all();
+        }
+    }
+}
+
+impl Drop for AsyncWindowCapturer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn async_window_capturer_lifecycle_is_non_blocking() {
+        let cap = AsyncWindowCapturer::new();
+        cap.set_target(0);
+        assert!(cap.take_latest_frame(0).is_none());
+        cap.recycle_buffer(vec![0u8; 1024]);
+        cap.release();
+        cap.shutdown();
     }
 }
