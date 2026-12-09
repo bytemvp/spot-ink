@@ -152,10 +152,8 @@ mod platform {
             let _ = std::thread::Builder::new()
                 .name("spotink-single-instance".to_string())
                 .spawn(move || {
-                    for stream in listener.incoming() {
-                        if stream.is_ok() {
-                            on_wake();
-                        }
+                    for _ in listener.incoming().flatten() {
+                        on_wake();
                     }
                 });
         }

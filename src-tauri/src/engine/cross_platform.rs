@@ -10,7 +10,7 @@ use crate::engine::gpu_compositor::{
 use crate::engine::hotkey::{default_hotkey_map, validate_hotkey_change};
 use crate::state::{
     EngineCommand, LiveShareMode, MonitorInfo, RegionAspectPreset, RegionRect, SharedAppState,
-    ToolKind, ZoomMode,
+    ToolKind,
 };
 use std::collections::BTreeMap;
 use std::sync::mpsc;
