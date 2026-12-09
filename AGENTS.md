@@ -47,7 +47,7 @@ CI workflows live in `.github/workflows/ci.yml` and `.github/workflows/release.y
    - `OverlayWindow` sets `WDA_EXCLUDEFROMCAPTURE` ONLY when `LiveDxgi` zoom or `LiveShareMode` (`Region`/`Window`) is active; keep `WDA_NONE` for OBS Monitor Capture modes.
    - `ToolbarWindow` defaults to `WDA_EXCLUDEFROMCAPTURE`.
    - `RegionFrameWindow` always sets `WDA_EXCLUDEFROMCAPTURE`.
-   - `LiveOutputWindow` must NEVER set `WDA_EXCLUDEFROMCAPTURE`, allows normal minimize (skipping SwapChain presents while minimized), and provides explicit send-to-bottom (`HWND_BOTTOM`).
+   - `LiveOutputWindow` must NEVER set `WDA_EXCLUDEFROMCAPTURE`, converts minimize requests into `HWND_BOTTOM` (with external-minimize recovery) so live streams never freeze, and adapts its client size to the shared source.
 6. **Engine Loop Idle Power**: Use blocking `GetMessageW` when `needs_vsync_loop()` is false (0% idle CPU), and `PeekMessageW` + `DwmFlush()` only while zoom/spotlight animation or live streaming is active.
 7. **Frontend Layout Invariants**:
    - `index.html` keeps `body` `overflow-hidden` for the transparent `ToolbarApp`, so `SettingsApp` must use `h-screen w-screen flex flex-col overflow-hidden` with an inner `flex-1 min-h-0 overflow-y-auto` scroll container.

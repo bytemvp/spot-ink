@@ -79,7 +79,7 @@ use crate::state::{
     parse_hex_color, BindableWindowInfo, EngineCommand, LensShape, LiveShareMode, MonitorInfo,
     RegionAspectPreset, RegionRect, SharedAppState, ToolKind, ZoomCaptureMode, ZoomMode,
     WM_APP_CMD, WM_APP_LENS_INTERACT, WM_APP_LIVE_OUTPUT_CLOSED, WM_APP_REGION_CHANGED,
-    WM_APP_WHEEL_ADJUST,
+    WM_APP_SHOW_EXISTING, WM_APP_WHEEL_ADJUST,
 };
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver};
@@ -95,15 +95,15 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowLongPtrW, LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassExW, SetCursor,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CREATESTRUCTW, GWLP_USERDATA,
-    HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, MA_NOACTIVATE, MSG, PM_REMOVE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_CREATE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadCursorW, PeekMessageW, PostQuitMessage,
+    RegisterClassExW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    CREATESTRUCTW, GWLP_USERDATA, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS,
+    MA_NOACTIVATE, MSG, MSGFLT_ALLOW, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUIT,
+    WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +158,7 @@ struct EngineRuntime {
     live_output: Option<LiveOutputWindow>,
     bound_window_hwnd: isize,
     bound_window_title: String,
+    last_bound_window_bounds: Option<RegionRect>,
     window_capturer: SingleWindowCapturer,
     available_windows: Vec<BindableWindowInfo>,
     last_screenshot_path: Option<String>,
@@ -284,6 +285,22 @@ impl EngineRuntime {
         let frame_hwnd = self.region_frame.as_ref().map(|f| f.hwnd());
         let lens_hwnd = self.lens_frame.as_ref().map(|f| f.hwnd());
         enforce_z_order(toolbar, settings, frame_hwnd, lens_hwnd, self.hwnd);
+    }
+
+    fn reveal_from_second_instance(&mut self) {
+        if let Some(win) = self.app.get_webview_window("toolbar") {
+            let _ = win.show();
+            let _ = win.unminimize();
+        }
+        self.shared.ui.write().toolbar_visible = true;
+        self.ensure_toolbar_on_top();
+        if let Some(settings) = self.app.get_webview_window("settings") {
+            if settings.is_visible().unwrap_or(false) {
+                let _ = settings.unminimize();
+                let _ = settings.set_focus();
+            }
+        }
+        self.sync_ui();
     }
 
     fn sync_lens_interaction_window(&mut self) {
@@ -490,7 +507,11 @@ impl EngineRuntime {
 
     /// Live output window rect in monitor-local coordinates, used to ignore self-induced DXGI updates.
     fn live_output_ignore_rect(&self, mon: &MonitorInfo) -> Option<::windows::Win32::Foundation::RECT> {
-        let rc = self.live_output.as_ref()?.screen_rect()?;
+        let out = self.live_output.as_ref()?;
+        if out.is_fully_occluded() {
+            return None;
+        }
+        let rc = out.screen_rect()?;
         Some(::windows::Win32::Foundation::RECT {
             left: rc.left - mon.x - 2,
             top: rc.top - mon.y - 2,
@@ -499,12 +520,35 @@ impl EngineRuntime {
         })
     }
 
+    fn active_live_source_rect(&self) -> RegionRect {
+        if self.live_share_mode == LiveShareMode::Window && self.bound_window_hwnd != 0 {
+            if let Some(bounds) = get_window_bounds(HWND(self.bound_window_hwnd as *mut _))
+                .or(self.last_bound_window_bounds)
+            {
+                return bounds;
+            }
+        }
+        self.region_rect
+    }
+
+    fn monitor_id_for_rect(&self, rect: RegionRect, fallback_id: usize) -> usize {
+        let cx = rect.x + rect.width / 2;
+        let cy = rect.y + rect.height / 2;
+        self.monitors
+            .iter()
+            .find(|m| cx >= m.x && cx < m.x + m.width && cy >= m.y && cy < m.y + m.height)
+            .map(|m| m.id)
+            .unwrap_or(fallback_id)
+    }
+
     fn compute_live_output_source(&self, mon: &MonitorInfo) -> ((f32, f32, f32, f32), bool) {
         let mon_w = mon.width.max(1) as f32;
         let mon_h = mon.height.max(1) as f32;
 
         if self.live_share_mode == LiveShareMode::Window && self.bound_window_hwnd != 0 {
-            if let Some(bounds) = get_window_bounds(HWND(self.bound_window_hwnd as *mut _)) {
+            if let Some(bounds) = get_window_bounds(HWND(self.bound_window_hwnd as *mut _))
+                .or(self.last_bound_window_bounds)
+            {
                 let lx = (bounds.x - mon.x) as f32;
                 let ly = (bounds.y - mon.y) as f32;
                 return ((lx, ly, bounds.width as f32, bounds.height as f32), true);
@@ -525,7 +569,14 @@ impl EngineRuntime {
         }
         let mon = self.current_monitor();
         let (src_rect, use_win) = self.compute_live_output_source(&mon);
+        let source_mon_id = self.monitor_id_for_rect(self.active_live_source_rect(), mon.id);
         if let (Some(out), Some(renderer)) = (self.live_output.as_mut(), self.renderer.as_ref()) {
+            out.adapt_to_source_size(
+                src_rect.2.round().max(1.0) as u32,
+                src_rect.3.round().max(1.0) as u32,
+                &self.monitors,
+                source_mon_id,
+            );
             let _ = out.present_frame(
                 renderer,
                 src_rect,
@@ -777,6 +828,7 @@ impl EngineRuntime {
         {
             self.bound_window_hwnd = 0;
             self.bound_window_title.clear();
+            self.last_bound_window_bounds = None;
         }
     }
 
@@ -788,13 +840,14 @@ impl EngineRuntime {
             return false;
         };
         let mon = self.current_monitor();
+        let initial_source = self.active_live_source_rect();
         match LiveOutputWindow::new(
             self.hinstance,
             self.hwnd,
             renderer,
             &self.monitors,
             &mon,
-            self.region_rect,
+            initial_source,
         ) {
             Ok(win) => {
                 self.live_output = Some(win);
@@ -810,6 +863,16 @@ impl EngineRuntime {
         }
         let target = HWND(self.bound_window_hwnd as *mut _);
         if let Some((w, h, bgra)) = self.window_capturer.capture(target) {
+            let (bx, by) = get_window_bounds(target)
+                .or(self.last_bound_window_bounds)
+                .map(|b| (b.x, b.y))
+                .unwrap_or((0, 0));
+            self.last_bound_window_bounds = Some(RegionRect {
+                x: bx,
+                y: by,
+                width: w.max(1) as i32,
+                height: h.max(1) as i32,
+            });
             if let Some(renderer) = self.renderer.as_mut() {
                 return renderer.update_window_bitmap(w, h, bgra).is_ok();
             }
@@ -820,6 +883,10 @@ impl EngineRuntime {
     fn set_live_share_mode(&mut self, mode: LiveShareMode) {
         let mon = self.current_monitor();
         self.live_share_mode = mode;
+
+        if mode != LiveShareMode::Window {
+            self.last_bound_window_bounds = None;
+        }
 
         if mode == LiveShareMode::Window {
             self.refresh_window_list_internal();
@@ -864,6 +931,7 @@ impl EngineRuntime {
             }
             if self.ensure_live_output_window() {
                 if let Some(out) = self.live_output.as_mut() {
+                    out.reset_source_size_tracking();
                     out.show();
                 }
             }
@@ -1234,6 +1302,10 @@ impl EngineRuntime {
                 }
                 EngineCommand::BindWindow(hwnd_raw) => {
                     self.bound_window_hwnd = hwnd_raw;
+                    self.last_bound_window_bounds = None;
+                    if let Some(out) = self.live_output.as_mut() {
+                        out.reset_source_size_tracking();
+                    }
                     if let Some(info) = self
                         .available_windows
                         .iter()
@@ -1257,8 +1329,9 @@ impl EngineRuntime {
                 }
                 EngineCommand::ResetLiveOutputPosition => {
                     let mon = self.current_monitor();
-                    if let Some(out) = self.live_output.as_ref() {
-                        out.reset_position(&self.monitors, &mon, self.region_rect);
+                    let src = self.active_live_source_rect();
+                    if let Some(out) = self.live_output.as_mut() {
+                        out.reset_position(&self.monitors, &mon, src);
                     }
                 }
                 EngineCommand::TakeScreenshot => self.take_screenshot(),
@@ -2030,6 +2103,7 @@ pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
                 live_output: None,
                 bound_window_hwnd: 0,
                 bound_window_title: String::new(),
+                last_bound_window_bounds: None,
                 window_capturer: SingleWindowCapturer::new(),
                 available_windows: enumerate_bindable_windows(),
                 last_screenshot_path: None,
@@ -2068,6 +2142,7 @@ pub fn start_overlay_engine(app: AppHandle, shared: Arc<SharedAppState>) {
             .expect("create overlay window");
 
             runtime.hwnd = hwnd;
+            let _ = ChangeWindowMessageFilterEx(hwnd, WM_APP_SHOW_EXISTING, MSGFLT_ALLOW, None);
             shared.set_overlay_hwnd(hwnd.0 as isize);
 
             match OverlayRenderer::new(hwnd, &initial_mon) {
@@ -2188,6 +2263,10 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_APP_LENS_INTERACT => {
             runtime.on_lens_interact();
+            LRESULT(0)
+        }
+        WM_APP_SHOW_EXISTING => {
+            runtime.reveal_from_second_instance();
             LRESULT(0)
         }
         WM_NCHITTEST => {

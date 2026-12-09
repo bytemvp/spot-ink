@@ -1,5 +1,6 @@
 mod config;
 mod engine;
+mod single_instance;
 mod state;
 
 use crate::config::settings::{config_dir, open_folder_in_file_manager, screenshot_output_dir};
@@ -738,11 +739,16 @@ fn setup_tray(app: &AppHandle, shared: Arc<SharedAppState>) -> tauri::Result<()>
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let Some(instance_guard) = single_instance::acquire_primary_instance() else {
+        return;
+    };
+
     let shared = Arc::new(SharedAppState::new());
     let shared_for_setup = shared.clone();
     let shared_for_exit = shared.clone();
 
     tauri::Builder::default()
+        .manage(instance_guard)
         .manage(shared)
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -809,6 +815,25 @@ pub fn run() {
 
             setup_tray(app.handle(), shared_for_setup.clone())?;
             engine::start_overlay_engine(app.handle().clone(), shared_for_setup.clone());
+
+            let wake_app = app.handle().clone();
+            let wake_shared = shared_for_setup.clone();
+            app.state::<single_instance::SingleInstanceGuard>()
+                .start_wake_listener(move || {
+                    if let Some(win) = wake_app.get_webview_window("toolbar") {
+                        let _ = win.show();
+                        let _ = win.unminimize();
+                    }
+                    wake_shared.ui.write().toolbar_visible = true;
+                    if let Some(settings) = wake_app.get_webview_window("settings") {
+                        if settings.is_visible().unwrap_or(false) {
+                            let _ = settings.unminimize();
+                            let _ = settings.set_focus();
+                        }
+                    }
+                    let snapshot = wake_shared.ui.read().clone();
+                    let _ = wake_app.emit("state-changed", snapshot);
+                });
 
             if let Some(toolbar) = app.get_webview_window("toolbar") {
                 let _ = toolbar.set_focusable(false);

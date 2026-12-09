@@ -26,6 +26,9 @@ pub const WM_APP_LIVE_OUTPUT_CLOSED: u32 = WM_APP + 4;
 /// Custom Win32 message posted when the fixed magnifier interaction proxy updates hover/drag state.
 #[cfg(target_os = "windows")]
 pub const WM_APP_LENS_INTERACT: u32 = WM_APP + 5;
+/// Custom Win32 message posted by a second launched instance to reveal the existing instance's UI.
+#[cfg(target_os = "windows")]
+pub const WM_APP_SHOW_EXISTING: u32 = WM_APP + 6;
 
 pub fn current_platform() -> &'static str {
     #[cfg(target_os = "windows")]
