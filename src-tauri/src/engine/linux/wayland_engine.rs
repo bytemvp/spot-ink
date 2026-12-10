@@ -289,7 +289,7 @@ impl WaylandApp {
 
 fn create_shm_fd(len: usize) -> Result<OwnedFd, String> {
     let size = len.max(4) as libc::off_t;
-    let name = CStr::from_bytes_with_nul(b"spotink-wl-shm\0").expect("valid cstr");
+    let name = c"spotink-wl-shm";
     let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
     let owned = if fd >= 0 {
         unsafe { OwnedFd::from_raw_fd(fd) }
@@ -1273,9 +1273,7 @@ impl WaylandRuntime {
         if !job.done || job.failed || job.width == 0 || job.height == 0 {
             return None;
         }
-        let Some(mmap) = job.mmap.as_ref() else {
-            return None;
-        };
+        let mmap = job.mmap.as_ref()?;
 
         let w = job.width;
         let h = job.height;
@@ -2455,7 +2453,7 @@ pub fn start_wayland_engine(
                 let _ = event_queue.flush();
                 let _ = event_queue.dispatch_pending(&mut runtime.wl);
 
-                let events: Vec<InputEvent> = runtime.wl.pending_events.drain(..).collect();
+                let events = std::mem::take(&mut runtime.wl.pending_events);
                 for ev in events {
                     runtime.handle_input_event(ev, &mut event_queue);
                 }

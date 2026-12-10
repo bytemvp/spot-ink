@@ -90,7 +90,7 @@ impl GpuCompositor {
         Self::build_from_adapter(instance, adapter)
     }
 
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub unsafe fn new_for_surface(
         target: wgpu::SurfaceTargetUnsafe,
         width: u32,
