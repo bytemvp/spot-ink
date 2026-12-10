@@ -3,6 +3,16 @@
 All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
 所有对 **SpotInk · 划重点** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
 
+## [v0.3.7] - 2026-12-10
+
+### Changed / 变更
+- **Windows & macOS Focus / 聚焦 Windows 与 macOS 双端**: Removed Linux (`X11` / `Wayland`) backend, build dependencies, and packaging jobs to focus exclusively on Windows 10/11 and macOS 12.3+. / 移除 Linux（X11 / Wayland）后端实现、构建依赖与发版任务，专注打磨 Windows 10/11 与 macOS 12.3+ 原生体验。
+
+### Fixed / 修复
+- **macOS Global Hotkeys / macOS 全局快捷键可靠性修复**: Added Carbon `RegisterEventHotKey` global hotkey registration alongside an auto-retrying `CGEventTap` loop that automatically starts and syncs permissions once Accessibility (`AXIsProcessTrusted()`) is granted, without requiring an app restart. / 为全局快捷键接入 Carbon `RegisterEventHotKey` 与授权后自动重连的 `CGEventTap` 监听循环，开启辅助功能后无需重启即可立即生效并自动刷新权限状态。
+- **macOS Toolbar Hover Cursor & Tooltips / macOS 工具条悬停指针与提示修复**: Enabled `acceptsMouseMovedEvents` + `NSTrackingActiveAlways` tracking on the non-activating toolbar window, synchronized native hover cursors (`pointingHand` / `openHand`), and added a non-activating, anti-capture floating `SpotInkTooltipPanel` so tooltips are never clipped by the toolbar height. / 为非激活工具条窗口启用悬停事件追踪与指针状态同步，并新增不被窗口高度裁剪的防入镜原生浮动提示面板 `SpotInkTooltipPanel`。
+- **Default Medium Stroke Width Highlight / 开始标注默认中等笔粗细高亮**: Enhanced the active preset indicator for stroke width (`4px` medium) in both light and dark toolbar themes and guarded `AppConfig::normalize()` against invalid values. / 增强暗黑与白天模式下工具条笔粗细激活态的边框与圆点高亮，并在 `AppConfig::normalize()` 中补充无效线宽回退保护。
+
 ## [v0.3.6] - 2026-12-10
 
 ### Fixed / 修复
