@@ -3,6 +3,12 @@
 All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
 所有对 **SpotInk · 划重点** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
 
+## [v0.3.6] - 2026-12-10
+
+### Fixed / 修复
+- **Linux Wayland Thread-Safety & Clippy Lints / Linux Wayland 线程安全与 Clippy 编译修复**: Wrapped `wl_shm` / `zwlr_screencopy` `mmap` buffers in a `Send`-safe [`ShmMmap`] owner with shared `munmap` cleanup, fixed `poll_fd()` temporary borrow lifetimes across `prepare_read()` loops, removed an unnecessary `mut` binding, and adopted `c"spotink-wl-shm"`, `?`, and `std::mem::take` to pass `cargo clippy --all-targets -- -D warnings`. / 新增带 `Send` 语义与统一 `munmap` 释放的 `ShmMmap` 封装以安全跨越引擎线程传递 `wl_shm` 与 `zwlr_screencopy` 映射缓冲区，修复 `poll_fd()` 临时借用生命周期与冗余 `mut`，并按 `clippy -D warnings` 规范改为 `c""` 字面量、`?` 运算符和 `std::mem::take`。
+- **macOS `dead_code` Build Errors / macOS `dead_code` 编译修复**: Scoped `allow(dead_code)` on `GpuCompositor::new_for_surface` and `SoftwareCompositor` to `not(target_os = "linux")` so macOS builds pass `-D warnings`. / 将 `GpuCompositor::new_for_surface` 与 `SoftwareCompositor` 的 `allow(dead_code)` 条件扩展为 `not(target_os = "linux")`，修复 macOS `-D warnings` 构建报错。
+
 ## [v0.3.5] - 2026-12-09
 
 ### Added / 新增
