@@ -91,11 +91,53 @@ impl OutputEntry {
     }
 }
 
+struct ShmMmap {
+    ptr: *mut u8,
+    len: usize,
+}
+
+// Safety: ShmMmap uniquely owns an mmap region in the process address space and is
+// never shared across threads concurrently; transferring ownership to the engine
+// thread is safe.
+unsafe impl Send for ShmMmap {}
+
+impl ShmMmap {
+    fn map(fd: &OwnedFd, len: usize) -> Result<Self, String> {
+        let ptr = map_shm_fd(fd, len)?;
+        Ok(Self { ptr, len })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        if self.ptr.is_null() || self.len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        if self.ptr.is_null() || self.len == 0 {
+            &mut []
+        } else {
+            unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+        }
+    }
+}
+
+impl Drop for ShmMmap {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() && self.len > 0 {
+            unsafe {
+                libc::munmap(self.ptr as *mut c_void, self.len);
+            }
+        }
+    }
+}
+
 struct ShmSlot {
     pool: wl_shm_pool::WlShmPool,
     buffer: wl_buffer::WlBuffer,
-    ptr: *mut u8,
-    len: usize,
+    mmap: ShmMmap,
     width: i32,
     height: i32,
     busy: bool,
@@ -105,11 +147,6 @@ impl Drop for ShmSlot {
     fn drop(&mut self) {
         self.buffer.destroy();
         self.pool.destroy();
-        if !self.ptr.is_null() && self.len > 0 {
-            unsafe {
-                libc::munmap(self.ptr as *mut c_void, self.len);
-            }
-        }
     }
 }
 
@@ -122,8 +159,7 @@ struct ScreencopyJob {
     copied: bool,
     done: bool,
     failed: bool,
-    shm_ptr: *mut u8,
-    shm_len: usize,
+    mmap: Option<ShmMmap>,
     pool: Option<wl_shm_pool::WlShmPool>,
     buffer: Option<wl_buffer::WlBuffer>,
     _fd: Option<OwnedFd>,
@@ -136,11 +172,6 @@ impl Drop for ScreencopyJob {
         }
         if let Some(pool) = self.pool.take() {
             pool.destroy();
-        }
-        if !self.shm_ptr.is_null() && self.shm_len > 0 {
-            unsafe {
-                libc::munmap(self.shm_ptr as *mut c_void, self.shm_len);
-            }
         }
     }
 }
@@ -641,7 +672,7 @@ impl Dispatch<zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1, ()> for WaylandAp
         let Some(job) = state.screencopy_job.as_mut() else {
             return;
         };
-        let mut prepare_and_copy = |job: &mut ScreencopyJob| {
+        let prepare_and_copy = |job: &mut ScreencopyJob| {
             if job.copied || job.width == 0 || job.height == 0 || job.stride == 0 {
                 return;
             }
@@ -651,7 +682,7 @@ impl Dispatch<zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1, ()> for WaylandAp
                 job.failed = true;
                 return;
             };
-            let Ok(ptr) = map_shm_fd(&fd, len) else {
+            let Ok(mmap) = ShmMmap::map(&fd, len) else {
                 job.failed = true;
                 return;
             };
@@ -666,8 +697,7 @@ impl Dispatch<zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1, ()> for WaylandAp
                 99,
             );
             frame.copy(&buffer);
-            job.shm_ptr = ptr;
-            job.shm_len = len;
+            job.mmap = Some(mmap);
             job.pool = Some(pool);
             job.buffer = Some(buffer);
             job._fd = Some(fd);
@@ -1197,8 +1227,7 @@ impl WaylandRuntime {
             copied: false,
             done: false,
             failed: false,
-            shm_ptr: ptr::null_mut(),
-            shm_len: 0,
+            mmap: None,
             pool: None,
             buffer: None,
             _fd: None,
@@ -1218,7 +1247,8 @@ impl WaylandRuntime {
                 break;
             }
             if let Some(guard) = self.conn.prepare_read() {
-                let fd = self.conn.backend().poll_fd();
+                let wl_backend = self.conn.backend();
+                let fd = wl_backend.poll_fd();
                 let mut pfd = libc::pollfd {
                     fd: fd.as_raw_fd(),
                     events: libc::POLLIN,
@@ -1240,15 +1270,18 @@ impl WaylandRuntime {
 
         sc_frame.destroy();
         let job = self.wl.screencopy_job.take()?;
-        if !job.done || job.failed || job.shm_ptr.is_null() || job.width == 0 || job.height == 0 {
+        if !job.done || job.failed || job.width == 0 || job.height == 0 {
             return None;
         }
+        let Some(mmap) = job.mmap.as_ref() else {
+            return None;
+        };
 
         let w = job.width;
         let h = job.height;
         let stride = job.stride as usize;
         let fmt = job.format.unwrap_or(wl_shm::Format::Argb8888);
-        let src_slice = unsafe { std::slice::from_raw_parts(job.shm_ptr, job.shm_len) };
+        let src_slice = mmap.as_slice();
         let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
 
         for row in 0..h as usize {
@@ -1352,7 +1385,7 @@ impl WaylandRuntime {
             let Ok(fd) = create_shm_fd(len) else {
                 return;
             };
-            let Ok(ptr) = map_shm_fd(&fd, len) else {
+            let Ok(mmap) = ShmMmap::map(&fd, len) else {
                 return;
             };
             let pool = shm.create_pool(fd.as_fd(), len as i32, &self.qh, ());
@@ -1368,8 +1401,7 @@ impl WaylandRuntime {
             self.wl.shm_slots[slot_idx] = Some(ShmSlot {
                 pool,
                 buffer,
-                ptr,
-                len,
+                mmap,
                 width: buf_w as i32,
                 height: buf_h as i32,
                 busy: false,
@@ -1379,10 +1411,9 @@ impl WaylandRuntime {
         let Some(slot) = self.wl.shm_slots[slot_idx].as_mut() else {
             return;
         };
-        let copy_len = slot.len.min(bgra.len());
-        unsafe {
-            ptr::copy_nonoverlapping(bgra.as_ptr(), slot.ptr, copy_len);
-        }
+        let dst = slot.mmap.as_mut_slice();
+        let copy_len = dst.len().min(bgra.len());
+        dst[..copy_len].copy_from_slice(&bgra[..copy_len]);
         slot.busy = true;
 
         let Some(surf) = self.wl.wl_surface.as_ref() else {
@@ -2443,7 +2474,8 @@ pub fn start_wayland_engine(
                 let _ = event_queue.flush();
 
                 if let Some(guard) = runtime.conn.prepare_read() {
-                    let wl_fd = runtime.conn.backend().poll_fd();
+                    let wl_backend = runtime.conn.backend();
+                    let wl_fd = wl_backend.poll_fd();
                     let mut fds = [
                         libc::pollfd {
                             fd: wl_fd.as_raw_fd(),
