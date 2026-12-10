@@ -370,6 +370,7 @@ pub enum EngineCommand {
     SetLaunchAtStartup(bool),
     ResetAllConfig,
     PrepareForSettings,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     RefreshPermissions,
     Shutdown,
 }
