@@ -81,7 +81,7 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 mod platform {
     use crate::config::settings::config_dir;
     use std::io::Write;
@@ -183,7 +183,7 @@ mod tests {
             assert!(third.is_some());
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
         {
             let sock = std::env::temp_dir().join(format!("spotink-test-{}.sock", std::process::id()));
             let _ = std::fs::remove_file(&sock);

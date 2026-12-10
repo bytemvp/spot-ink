@@ -2,14 +2,18 @@
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <math.h>
+#include <objc/runtime.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <string.h>
+#include <unistd.h>
 
 static void run_on_main_sync(dispatch_block_t block) {
     if ([NSThread isMainThread]) {
@@ -164,6 +168,184 @@ void spotink_mac_cursor_norm(
     if (out_ny) *out_ny = (float)fmin(fmax(ny, 0.0), 1.0);
 }
 
+@interface SpotInkTooltipPanel : NSPanel
+@end
+
+@implementation SpotInkTooltipPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+static SpotInkTooltipPanel *g_tooltip_panel = nil;
+static NSView *g_tooltip_bg = nil;
+static NSTextField *g_tooltip_label = nil;
+
+static void hide_tooltip_on_main(void) {
+    if (g_tooltip_panel) {
+        [g_tooltip_panel orderOut:nil];
+    }
+}
+
+void spotink_mac_hide_toolbar_tooltip(void) {
+    run_on_main_sync(^{
+        hide_tooltip_on_main();
+    });
+}
+
+void spotink_mac_show_toolbar_tooltip(
+    void *ns_window_ptr,
+    const char *utf8_text,
+    double x_pt,
+    double y_pt,
+    double w_pt,
+    double h_pt,
+    uint8_t is_dark
+) {
+    if (!ns_window_ptr || !utf8_text || utf8_text[0] == '\0') {
+        spotink_mac_hide_toolbar_tooltip();
+        return;
+    }
+    NSString *text = [NSString stringWithUTF8String:utf8_text];
+    if (!text || text.length == 0) {
+        spotink_mac_hide_toolbar_tooltip();
+        return;
+    }
+    NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
+    run_on_main_sync(^{
+        if (!win.visible) {
+            hide_tooltip_on_main();
+            return;
+        }
+        if (!g_tooltip_panel) {
+            g_tooltip_panel = [[SpotInkTooltipPanel alloc]
+                initWithContentRect:NSMakeRect(0, 0, 120, 26)
+                          styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
+                            backing:NSBackingStoreBuffered
+                              defer:NO];
+            g_tooltip_panel.opaque = NO;
+            g_tooltip_panel.backgroundColor = [NSColor clearColor];
+            g_tooltip_panel.hasShadow = YES;
+            g_tooltip_panel.ignoresMouseEvents = YES;
+            g_tooltip_panel.hidesOnDeactivate = NO;
+            g_tooltip_panel.sharingType = NSWindowSharingNone;
+            g_tooltip_panel.collectionBehavior =
+                NSWindowCollectionBehaviorCanJoinAllSpaces |
+                NSWindowCollectionBehaviorFullScreenAuxiliary |
+                NSWindowCollectionBehaviorStationary;
+            [g_tooltip_panel setLevel:(NSStatusWindowLevel + 6)];
+
+            g_tooltip_bg = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 120, 26)];
+            g_tooltip_bg.wantsLayer = YES;
+            g_tooltip_bg.layer.cornerRadius = 6.0;
+            g_tooltip_bg.layer.borderWidth = 1.0;
+
+            g_tooltip_label = [NSTextField labelWithString:@""];
+            g_tooltip_label.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+            g_tooltip_label.lineBreakMode = NSLineBreakByTruncatingTail;
+            g_tooltip_label.drawsBackground = NO;
+            g_tooltip_label.bordered = NO;
+            g_tooltip_label.editable = NO;
+            g_tooltip_label.selectable = NO;
+
+            [g_tooltip_bg addSubview:g_tooltip_label];
+            g_tooltip_panel.contentView = g_tooltip_bg;
+        }
+
+        if (is_dark) {
+            g_tooltip_bg.layer.backgroundColor = [[NSColor colorWithRed:0.094 green:0.094 blue:0.106 alpha:0.96] CGColor];
+            g_tooltip_bg.layer.borderColor = [[NSColor colorWithRed:0.247 green:0.247 blue:0.275 alpha:0.95] CGColor];
+            g_tooltip_label.textColor = [NSColor colorWithRed:0.957 green:0.957 blue:0.961 alpha:1.0];
+        } else {
+            g_tooltip_bg.layer.backgroundColor = [[NSColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:0.98] CGColor];
+            g_tooltip_bg.layer.borderColor = [[NSColor colorWithRed:0.82 green:0.84 blue:0.87 alpha:0.95] CGColor];
+            g_tooltip_label.textColor = [NSColor colorWithRed:0.094 green:0.094 blue:0.106 alpha:1.0];
+        }
+
+        g_tooltip_label.stringValue = text;
+        [g_tooltip_label sizeToFit];
+        CGFloat textW = fmin(ceil(g_tooltip_label.frame.size.width), 360.0);
+        CGFloat textH = ceil(g_tooltip_label.frame.size.height);
+        CGFloat padX = 9.0;
+        CGFloat padY = 4.0;
+        CGFloat panelW = textW + padX * 2.0;
+        CGFloat panelH = textH + padY * 2.0;
+
+        g_tooltip_bg.frame = NSMakeRect(0, 0, panelW, panelH);
+        g_tooltip_label.frame = NSMakeRect(padX, padY, textW, textH);
+
+        NSRect wf = win.frame;
+        CGFloat centerX = wf.origin.x + (CGFloat)x_pt + (CGFloat)w_pt * 0.5;
+        CGFloat elemTop = wf.origin.y + wf.size.height - (CGFloat)y_pt;
+        CGFloat elemBottom = elemTop - (CGFloat)h_pt;
+        NSScreen *scr = win.screen ?: [NSScreen mainScreen];
+        NSRect screenFrame = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1920, 1080);
+
+        CGFloat tipY = elemBottom - 6.0 - panelH;
+        if (tipY < screenFrame.origin.y + 4.0) {
+            tipY = elemTop + 6.0;
+        }
+        CGFloat tipX = centerX - panelW * 0.5;
+        CGFloat minX = screenFrame.origin.x + 6.0;
+        CGFloat maxX = NSMaxX(screenFrame) - panelW - 6.0;
+        if (tipX < minX) tipX = minX;
+        if (tipX > maxX) tipX = maxX;
+
+        [g_tooltip_panel setFrame:NSMakeRect(round(tipX), round(tipY), panelW, panelH) display:YES];
+        [g_tooltip_panel orderFrontRegardless];
+    });
+}
+
+static char kToolbarTrackerKey = 0;
+
+@interface SpotInkToolbarTracker : NSObject
+@property (nonatomic, weak) NSWindow *window;
+@property (nonatomic, strong) NSTrackingArea *trackingArea;
+@property (nonatomic, assign) int32_t cursorKind;
+@end
+
+@implementation SpotInkToolbarTracker
+
+- (void)applyDesiredCursor {
+    NSCursor *c = [NSCursor arrowCursor];
+    if (_cursorKind == 1) {
+        c = [NSCursor pointingHandCursor];
+    } else if (_cursorKind == 2) {
+        c = [NSCursor openHandCursor];
+    }
+    [c set];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    NSWindow *win = _window;
+    if (!win || !win.contentView) return;
+    if (!win.isKeyWindow) {
+        NSPoint pt = [win.contentView convertPoint:event.locationInWindow fromView:nil];
+        NSView *hit = [win.contentView hitTest:pt];
+        if (hit) {
+            [hit mouseMoved:event];
+        }
+    }
+    [self applyDesiredCursor];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    [self mouseMoved:event];
+}
+
+- (void)cursorUpdate:(NSEvent *)event {
+    (void)event;
+    [self applyDesiredCursor];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    _cursorKind = 0;
+    [[NSCursor arrowCursor] set];
+    hide_tooltip_on_main();
+}
+
+@end
+
 void spotink_mac_configure_toolbar_window(void *ns_window_ptr) {
     if (!ns_window_ptr) return;
     NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
@@ -173,7 +355,40 @@ void spotink_mac_configure_toolbar_window(void *ns_window_ptr) {
             NSWindowCollectionBehaviorFullScreenAuxiliary |
             NSWindowCollectionBehaviorStationary;
         win.hidesOnDeactivate = NO;
+        win.acceptsMouseMovedEvents = YES;
+        win.allowsToolTipsWhenApplicationIsInactive = YES;
         [win setLevel:(NSStatusWindowLevel + 4)];
+
+        if (win.contentView && !objc_getAssociatedObject(win, &kToolbarTrackerKey)) {
+            SpotInkToolbarTracker *tracker = [SpotInkToolbarTracker new];
+            tracker.window = win;
+            tracker.cursorKind = 0;
+            NSTrackingAreaOptions opts =
+                NSTrackingMouseMoved |
+                NSTrackingMouseEnteredAndExited |
+                NSTrackingCursorUpdate |
+                NSTrackingActiveAlways |
+                NSTrackingInVisibleRect;
+            NSTrackingArea *area = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                                options:opts
+                                                                  owner:tracker
+                                                               userInfo:nil];
+            tracker.trackingArea = area;
+            [win.contentView addTrackingArea:area];
+            objc_setAssociatedObject(win, &kToolbarTrackerKey, tracker, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    });
+}
+
+void spotink_mac_set_toolbar_cursor(void *ns_window_ptr, int32_t kind) {
+    if (!ns_window_ptr) return;
+    NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
+    run_on_main_sync(^{
+        SpotInkToolbarTracker *tracker = objc_getAssociatedObject(win, &kToolbarTrackerKey);
+        if (tracker) {
+            tracker.cursorKind = kind;
+            [tracker applyDesiredCursor];
+        }
     });
 }
 
@@ -1185,15 +1400,127 @@ void spotink_mac_capture_stop(void *handle) {
 }
 
 // ============================================================================
-// CGEventTap Global Hotkeys & Mouse Wheel Hook
+// Carbon Global Hotkeys + CGEventTap Mouse Wheel & Drawing Hook
 // ============================================================================
+
+#define SPOTINK_CARBON_SIG ((OSType)0x53504E4Bu)
+#define SPOTINK_MAX_CARBON_HOTKEYS 64
+
+static EventHandlerRef g_carbon_handler = NULL;
+static EventHotKeyRef g_carbon_refs[SPOTINK_MAX_CARBON_HOTKEYS];
+static uint32_t g_carbon_ref_count = 0;
+static SpotInkCarbonHotkeyCb g_carbon_cb = NULL;
+static void *g_carbon_ctx = NULL;
+
+static OSStatus carbon_hotkey_handler(
+    EventHandlerCallRef nextHandler,
+    EventRef theEvent,
+    void *userData
+) {
+    (void)nextHandler;
+    (void)userData;
+    if (!g_carbon_cb) return eventNotHandledErr;
+    EventHotKeyID hkID = { 0, 0 };
+    OSStatus err = GetEventParameter(
+        theEvent,
+        kEventParamDirectObject,
+        typeEventHotKeyID,
+        NULL,
+        sizeof(hkID),
+        NULL,
+        &hkID
+    );
+    if (err != noErr || hkID.signature != SPOTINK_CARBON_SIG) {
+        return eventNotHandledErr;
+    }
+    g_carbon_cb(g_carbon_ctx, hkID.id);
+    return noErr;
+}
+
+static void unregister_carbon_hotkeys_on_main(void) {
+    for (uint32_t i = 0; i < g_carbon_ref_count; i++) {
+        if (g_carbon_refs[i]) {
+            UnregisterEventHotKey(g_carbon_refs[i]);
+            g_carbon_refs[i] = NULL;
+        }
+    }
+    g_carbon_ref_count = 0;
+}
+
+void spotink_mac_register_carbon_hotkeys(
+    const SpotInkMacHotkeySpec *specs,
+    uint32_t count,
+    uint8_t *out_registered,
+    SpotInkCarbonHotkeyCb cb,
+    void *ctx
+) {
+    run_on_main_sync(^{
+        unregister_carbon_hotkeys_on_main();
+        g_carbon_cb = cb;
+        g_carbon_ctx = ctx;
+
+        if (!specs || count == 0 || !cb) {
+            return;
+        }
+
+        if (!g_carbon_handler) {
+            EventTypeSpec eventType = { kEventClassKeyboard, kEventHotKeyPressed };
+            InstallApplicationEventHandler(
+                NewEventHandlerUPP(carbon_hotkey_handler),
+                1,
+                &eventType,
+                NULL,
+                &g_carbon_handler
+            );
+        }
+
+        uint32_t limit = count < SPOTINK_MAX_CARBON_HOTKEYS ? count : SPOTINK_MAX_CARBON_HOTKEYS;
+        for (uint32_t i = 0; i < count; i++) {
+            if (out_registered) out_registered[i] = 0;
+        }
+        for (uint32_t i = 0; i < limit; i++) {
+            uint32_t m = specs[i].modifiers;
+            UInt32 cmods = 0;
+            if (m & 1u) cmods |= shiftKey;
+            if (m & 2u) cmods |= controlKey;
+            if (m & 4u) cmods |= optionKey;
+            if (m & 8u) cmods |= cmdKey;
+
+            EventHotKeyID hkID = { SPOTINK_CARBON_SIG, i };
+            EventHotKeyRef hkRef = NULL;
+            OSStatus err = RegisterEventHotKey(
+                (UInt32)specs[i].keycode,
+                cmods,
+                hkID,
+                GetApplicationEventTarget(),
+                0,
+                &hkRef
+            );
+            if (err == noErr && hkRef != NULL) {
+                g_carbon_refs[g_carbon_ref_count++] = hkRef;
+                if (out_registered) out_registered[i] = 1;
+            }
+        }
+    });
+}
+
+void spotink_mac_unregister_carbon_hotkeys(void) {
+    run_on_main_sync(^{
+        unregister_carbon_hotkeys_on_main();
+        g_carbon_cb = NULL;
+        g_carbon_ctx = NULL;
+    });
+}
 
 typedef struct {
     SpotInkHotkeyCb hk_cb;
     SpotInkWheelHookCb wheel_cb;
+    SpotInkPermCb perm_cb;
     void *ctx;
     CFMachPortRef tap;
     CFRunLoopRef run_loop;
+    pthread_mutex_t lock;
+    atomic_int stop_requested;
     pthread_t thread;
 } SpotInkEventTapState;
 
@@ -1239,42 +1566,83 @@ static CGEventRef event_tap_callback(
 static void *event_tap_thread_main(void *arg) {
     SpotInkEventTapState *st = (SpotInkEventTapState *)arg;
     CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventScrollWheel);
-    CFMachPortRef tap = CGEventTapCreate(
-        kCGSessionEventTap,
-        kCGHeadInsertEventTap,
-        kCGEventTapOptionDefault,
-        mask,
-        event_tap_callback,
-        st
-    );
-    if (!tap) {
-        return NULL;
-    }
-    st->tap = tap;
-    CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
-    st->run_loop = CFRunLoopGetCurrent();
-    CFRunLoopAddSource(st->run_loop, src, kCFRunLoopCommonModes);
-    CGEventTapEnable(tap, true);
-    CFRunLoopRun();
 
-    CFRunLoopRemoveSource(st->run_loop, src, kCFRunLoopCommonModes);
-    CFRelease(src);
-    CFRelease(tap);
-    st->tap = NULL;
+    while (!atomic_load(&st->stop_requested)) {
+        if (!AXIsProcessTrusted()) {
+            for (int i = 0; i < 6 && !atomic_load(&st->stop_requested); i++) {
+                usleep(50000);
+            }
+            continue;
+        }
+
+        CFMachPortRef tap = CGEventTapCreate(
+            kCGSessionEventTap,
+            kCGHeadInsertEventTap,
+            kCGEventTapOptionDefault,
+            mask,
+            event_tap_callback,
+            st
+        );
+        if (!tap) {
+            for (int i = 0; i < 8 && !atomic_load(&st->stop_requested); i++) {
+                usleep(50000);
+            }
+            continue;
+        }
+
+        CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+        if (!src) {
+            CFRelease(tap);
+            for (int i = 0; i < 8 && !atomic_load(&st->stop_requested); i++) {
+                usleep(50000);
+            }
+            continue;
+        }
+
+        CFRunLoopRef rl = CFRunLoopGetCurrent();
+        pthread_mutex_lock(&st->lock);
+        st->tap = tap;
+        st->run_loop = rl;
+        int stopped = atomic_load(&st->stop_requested);
+        pthread_mutex_unlock(&st->lock);
+
+        if (!stopped) {
+            CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
+            CGEventTapEnable(tap, true);
+            if (st->perm_cb) {
+                st->perm_cb(st->ctx);
+            }
+            CFRunLoopRun();
+            CFRunLoopRemoveSource(rl, src, kCFRunLoopCommonModes);
+        }
+
+        pthread_mutex_lock(&st->lock);
+        st->run_loop = NULL;
+        st->tap = NULL;
+        pthread_mutex_unlock(&st->lock);
+
+        CFRelease(src);
+        CFRelease(tap);
+    }
     return NULL;
 }
 
 void *spotink_mac_event_tap_start(
     SpotInkHotkeyCb hk_cb,
     SpotInkWheelHookCb wheel_cb,
+    SpotInkPermCb perm_cb,
     void *ctx
 ) {
     SpotInkEventTapState *st = (SpotInkEventTapState *)calloc(1, sizeof(SpotInkEventTapState));
     if (!st) return NULL;
     st->hk_cb = hk_cb;
     st->wheel_cb = wheel_cb;
+    st->perm_cb = perm_cb;
     st->ctx = ctx;
+    pthread_mutex_init(&st->lock, NULL);
+    atomic_init(&st->stop_requested, 0);
     if (pthread_create(&st->thread, NULL, event_tap_thread_main, st) != 0) {
+        pthread_mutex_destroy(&st->lock);
         free(st);
         return NULL;
     }
@@ -1284,9 +1652,14 @@ void *spotink_mac_event_tap_start(
 void spotink_mac_event_tap_stop(void *handle) {
     if (!handle) return;
     SpotInkEventTapState *st = (SpotInkEventTapState *)handle;
-    if (st->run_loop) {
-        CFRunLoopStop(st->run_loop);
+    atomic_store(&st->stop_requested, 1);
+    pthread_mutex_lock(&st->lock);
+    CFRunLoopRef rl = st->run_loop;
+    pthread_mutex_unlock(&st->lock);
+    if (rl) {
+        CFRunLoopStop(rl);
     }
     pthread_join(st->thread, NULL);
+    pthread_mutex_destroy(&st->lock);
     free(st);
 }

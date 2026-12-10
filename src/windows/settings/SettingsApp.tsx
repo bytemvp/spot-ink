@@ -142,9 +142,7 @@ export const SettingsApp: React.FC = () => {
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
             {store.platform === "macos"
               ? "macOS 屏幕标注与直播共享工具（自动记忆全部配置）"
-              : store.platform === "linux"
-                ? `Linux (${store.display_server.toUpperCase()}) 屏幕标注与直播共享工具（自动记忆全部配置）`
-                : "Windows 屏幕标注与直播共享工具（自动记忆全部配置）"}
+              : "Windows 屏幕标注与直播共享工具（自动记忆全部配置）"}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">

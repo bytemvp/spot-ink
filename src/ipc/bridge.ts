@@ -98,7 +98,7 @@ export interface UiStateSnapshot {
   hotkey_conflicts: Record<string, string>;
   hotkey_error: string | null;
   // Cross-platform metadata & permissions
-  platform: "windows" | "macos" | "linux";
+  platform: "windows" | "macos";
   display_server: string;
   screen_recording_granted: boolean;
   accessibility_granted: boolean;
@@ -180,6 +180,16 @@ export const api = {
     invoke<void>("open_permission_settings", { kind }),
   openSettingsWindow: () => invoke<void>("open_settings_window"),
   closeSettingsWindow: () => invoke<void>("close_settings_window"),
+  macSetToolbarCursor: (kind: number) => invoke<void>("mac_set_toolbar_cursor", { kind }),
+  macShowToolbarTooltip: (
+    text: string,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    isDark: boolean,
+  ) => invoke<void>("mac_show_toolbar_tooltip", { text, x, y, w, h, isDark }),
+  macHideToolbarTooltip: () => invoke<void>("mac_hide_toolbar_tooltip"),
   onStateChanged: (cb: (state: UiStateSnapshot) => void): Promise<UnlistenFn> =>
     listen<UiStateSnapshot>("state-changed", (event) => cb(event.payload)),
 };

@@ -90,40 +90,6 @@ impl GpuCompositor {
         Self::build_from_adapter(instance, adapter)
     }
 
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub unsafe fn new_for_surface(
-        target: wgpu::SurfaceTargetUnsafe,
-        width: u32,
-        height: u32,
-        transparent: bool,
-    ) -> Result<(Self, CompositorSurface), String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
-            ..Default::default()
-        });
-        let surface = instance
-            .create_surface_unsafe(target)
-            .map_err(|e| format!("create_surface_unsafe failed: {}", e))?;
-
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-        }))
-        .or_else(|| {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: true,
-            }))
-        })
-        .ok_or_else(|| "No compatible GPU adapter found for target surface".to_string())?;
-
-        let comp = Self::build_from_adapter(instance, adapter)?;
-        let surf = comp.configure_surface(surface, width, height, transparent)?;
-        Ok((comp, surf))
-    }
-
     fn build_from_adapter(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,

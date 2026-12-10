@@ -1,15 +1,14 @@
 # AGENTS.md
 
-Guidance for coding agents and contributors working in `spotink` (`SpotInk · 划重点`, a cross-platform Windows 10/11, macOS 12.3+, and Linux X11/Wayland screen annotation, GPU live zoom, spotlight, and live-streaming composite tool built with Tauri v2 + Rust).
+Guidance for coding agents and contributors working in `spotink` (`SpotInk · 划重点`, a cross-platform Windows 10/11 and macOS 12.3+ screen annotation, GPU live zoom, spotlight, and live-streaming composite tool built with Tauri v2 + Rust).
 
 ## Architecture Boundary
 
 - **Control Plane (WebView / TypeScript)** (`src/`): React 18 + TypeScript + Tailwind + Zustand UI for the floating `toolbar` and `settings` windows only. Communicates with Rust solely via low-frequency typed Tauri commands and `state-changed` events (`src/ipc/bridge.ts`, `src/stores/useMarkerStore.ts`).
 - **Native Engine (Rust / Platform GPU)**: Dedicated `"spotink-overlay-engine"` thread owns all mouse hooks/taps, global hotkeys, DPI coordinate mapping, screen/window capture, GPU 4-layer rendering, `RegionFrame`, `LiveOutput`, and screenshots:
   - **Windows** (`src-tauri/src/engine/mod.rs` `win_impl` + `render.rs`, `dxgi_capture.rs`, `window_capture.rs`, `live_output.rs`, `region_frame.rs`): Zero-regression Direct3D11/Direct2D/DirectComposition/DXGI pipeline.
-  - **Shared Cross-Platform GPU Compositor** (`src-tauri/src/engine/gpu_compositor/`): `wgpu` (Metal / Vulkan) WGSL 4-layer compositor + `tiny-skia` revision-cached vector layer + `png` + `arboard` clipboard.
+  - **Shared GPU Compositor** (`src-tauri/src/engine/gpu_compositor/`): `wgpu` (Metal) WGSL 4-layer compositor + `tiny-skia` revision-cached vector layer + `png` + `arboard` clipboard.
   - **macOS** (`src-tauri/src/engine/macos/`): Objective-C ARC bridge (`native_bridge.h`/`.m`) using non-activating `NSPanel`, `CAMetalLayer`, 60fps `ScreenCaptureKit`, `CGEventTap`, and TCC permission probes.
-  - **Linux** (`src-tauri/src/engine/linux/`): C11 X11 bridge (`x11_bridge.h`/`.c`) with `XShape`, `XShm`, `XComposite`, `XRandR`, `XGrabKey`, `XInput2` + Wayland adaptation (`wayland.rs`).
 - **Rule**: Never route high-frequency mouse move events, frame ticks, zoom transforms, or canvas rendering through WebView IPC.
 
 ## Key Modules

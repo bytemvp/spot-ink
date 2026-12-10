@@ -451,7 +451,7 @@ pub fn apply_lens_drag(
 }
 
 /// Computes proportional `[min, max]` client dimensions preserving the source aspect ratio.
-/// Shared across Windows, macOS, and Linux X11 live-output windows.
+/// Shared across Windows and macOS live-output windows.
 pub fn compute_adapted_live_output_size(
     src_w: u32,
     src_h: u32,

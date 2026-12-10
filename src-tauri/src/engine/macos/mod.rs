@@ -5,7 +5,10 @@ pub mod keycode;
 pub mod permissions;
 
 #[cfg(target_os = "macos")]
-pub use runtime::{configure_toolbar_window, start_overlay_engine};
+pub use runtime::{
+    configure_toolbar_window, hide_toolbar_tooltip, set_toolbar_cursor, show_toolbar_tooltip,
+    start_overlay_engine,
+};
 
 #[cfg(target_os = "macos")]
 mod runtime {
@@ -48,6 +51,47 @@ mod runtime {
         }
     }
 
+    pub fn set_toolbar_cursor(win: &WebviewWindow, kind: i32) {
+        if let Ok(ns_win) = win.ns_window() {
+            unsafe {
+                spotink_mac_set_toolbar_cursor(ns_win, kind);
+            }
+        }
+    }
+
+    pub fn show_toolbar_tooltip(
+        win: &WebviewWindow,
+        text: &str,
+        x_pt: f64,
+        y_pt: f64,
+        w_pt: f64,
+        h_pt: f64,
+        is_dark: bool,
+    ) {
+        if let Ok(ns_win) = win.ns_window() {
+            let clean = text.replace('\0', "");
+            if let Ok(cstr) = std::ffi::CString::new(clean) {
+                unsafe {
+                    spotink_mac_show_toolbar_tooltip(
+                        ns_win,
+                        cstr.as_ptr(),
+                        x_pt,
+                        y_pt,
+                        w_pt,
+                        h_pt,
+                        u8::from(is_dark),
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn hide_toolbar_tooltip() {
+        unsafe {
+            spotink_mac_hide_toolbar_tooltip();
+        }
+    }
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum StrokeCoordSpace {
         Screen1x,
@@ -59,6 +103,7 @@ mod runtime {
         action: String,
         keycode: u16,
         modifiers: HotkeyModifiers,
+        carbon_registered: bool,
     }
 
     enum MacEvent {
@@ -69,6 +114,7 @@ mod runtime {
         HotkeyAction(String),
         DrawingEditHotkey(DrawingHotkey),
         WheelAdjust { delta_steps: i32, adjust_lens_size: bool },
+        PermissionsChanged,
         NewFrame,
     }
 
@@ -158,6 +204,28 @@ mod runtime {
         let _ = hub.tx.send(MacEvent::NewFrame);
     }
 
+    extern "C" fn on_carbon_hotkey_cb(ctx: *mut c_void, index: u32) {
+        if ctx.is_null() {
+            return;
+        }
+        let hub = unsafe { &*(ctx as *const CallbackHub) };
+        let action = {
+            let guard = hub.bindings.read();
+            guard.get(index as usize).map(|b| b.action.clone())
+        };
+        if let Some(action) = action {
+            let _ = hub.tx.send(MacEvent::HotkeyAction(action));
+        }
+    }
+
+    extern "C" fn on_perm_cb(ctx: *mut c_void) {
+        if ctx.is_null() {
+            return;
+        }
+        let hub = unsafe { &*(ctx as *const CallbackHub) };
+        let _ = hub.tx.send(MacEvent::PermissionsChanged);
+    }
+
     extern "C" fn on_hotkey_cb(ctx: *mut c_void, keycode: u16, modifiers: u32) -> u8 {
         if ctx.is_null() {
             return 0;
@@ -167,7 +235,8 @@ mod runtime {
         {
             let guard = hub.bindings.read();
             for b in guard.iter() {
-                if b.keycode == keycode && mods_match(modifiers, b.modifiers) {
+                if !b.carbon_registered && b.keycode == keycode && mods_match(modifiers, b.modifiers)
+                {
                     let _ = hub.tx.send(MacEvent::HotkeyAction(b.action.clone()));
                     return 1;
                 }
@@ -371,8 +440,13 @@ mod runtime {
         compositor.create_surface(target, width, height, transparent)
     }
 
-    fn rebuild_binding_entries(hotkeys: &BTreeMap<String, String>) -> Vec<HotkeyBindingEntry> {
+    fn sync_hotkeys_to_hub(
+        hotkeys: &BTreeMap<String, String>,
+        hub: &Arc<CallbackHub>,
+        hub_raw: *mut c_void,
+    ) {
         let mut entries = Vec::new();
+        let mut specs = Vec::new();
         for meta in HOTKEY_ACTIONS {
             let combo = hotkeys
                 .get(meta.action)
@@ -380,15 +454,46 @@ mod runtime {
                 .unwrap_or(meta.default_combo);
             if let Ok(parsed) = parse_hotkey_combo(combo) {
                 if let Some(kc) = vk_to_macos_keycode(parsed.vk) {
+                    let mut raw_mods = 0u32;
+                    if parsed.modifiers.shift {
+                        raw_mods |= 1;
+                    }
+                    if parsed.modifiers.ctrl {
+                        raw_mods |= 2;
+                    }
+                    if parsed.modifiers.alt {
+                        raw_mods |= 4;
+                    }
+                    if parsed.modifiers.cmd {
+                        raw_mods |= 8;
+                    }
                     entries.push(HotkeyBindingEntry {
                         action: meta.action.to_string(),
                         keycode: kc,
                         modifiers: parsed.modifiers,
+                        carbon_registered: false,
+                    });
+                    specs.push(SpotInkMacHotkeySpec {
+                        keycode: kc,
+                        modifiers: raw_mods,
                     });
                 }
             }
         }
-        entries
+        let mut reg_flags = vec![0u8; specs.len()];
+        unsafe {
+            spotink_mac_register_carbon_hotkeys(
+                specs.as_ptr(),
+                specs.len() as u32,
+                reg_flags.as_mut_ptr(),
+                on_carbon_hotkey_cb,
+                hub_raw,
+            );
+        }
+        for (entry, flag) in entries.iter_mut().zip(reg_flags) {
+            entry.carbon_registered = flag != 0;
+        }
+        *hub.bindings.write() = entries;
     }
 
     struct MacEngineRuntime {
@@ -1317,6 +1422,7 @@ mod runtime {
                     if let Some(win) = self.app.get_webview_window("toolbar") {
                         let visible = win.is_visible().unwrap_or(true);
                         if visible {
+                            hide_toolbar_tooltip();
                             let _ = win.hide();
                         } else {
                             let _ = win.show();
@@ -1720,7 +1826,7 @@ mod runtime {
                         Ok(norm) => {
                             self.hotkeys.insert(action, norm);
                             self.hotkey_error = None;
-                            *self.hub.bindings.write() = rebuild_binding_entries(&self.hotkeys);
+                            sync_hotkeys_to_hub(&self.hotkeys, &self.hub, self.hub_raw);
                             self.persist_config();
                         }
                         Err(err) => {
@@ -1732,7 +1838,7 @@ mod runtime {
                 EngineCommand::ResetHotkeys => {
                     self.hotkeys = default_hotkey_map();
                     self.hotkey_error = None;
-                    *self.hub.bindings.write() = rebuild_binding_entries(&self.hotkeys);
+                    sync_hotkeys_to_hub(&self.hotkeys, &self.hub, self.hub_raw);
                     self.persist_config();
                     self.sync_ui();
                 }
@@ -1770,7 +1876,7 @@ mod runtime {
                     self.launch_at_startup = false;
                     self.hotkeys = cfg.hotkeys.clone();
                     self.hotkey_error = None;
-                    *self.hub.bindings.write() = rebuild_binding_entries(&self.hotkeys);
+                    sync_hotkeys_to_hub(&self.hotkeys, &self.hub, self.hub_raw);
                     {
                         let mut ui = self.shared.ui.write();
                         ui.theme = cfg.theme;
@@ -1790,6 +1896,10 @@ mod runtime {
                 EngineCommand::PrepareForSettings => {
                     self.set_drawing_mode(false);
                     self.effects.spotlight_selecting = false;
+                    self.refresh_permissions();
+                    self.sync_ui();
+                }
+                EngineCommand::RefreshPermissions => {
                     self.refresh_permissions();
                     self.sync_ui();
                 }
@@ -2044,16 +2154,18 @@ mod runtime {
             tx: ev_tx,
             latest_display_frame: Mutex::new(None),
             latest_window_frame: Mutex::new(None),
-            bindings: RwLock::new(rebuild_binding_entries(&cfg.hotkeys)),
+            bindings: RwLock::new(Vec::new()),
             drawing_or_selecting: std::sync::atomic::AtomicBool::new(false),
             selecting_spotlight: std::sync::atomic::AtomicBool::new(false),
             wheel_hook_active: std::sync::atomic::AtomicBool::new(false),
         });
 
+        let init_hotkeys = cfg.hotkeys.clone();
         std::thread::Builder::new()
             .name("spotink-overlay-engine".to_string())
             .spawn(move || {
                 let hub_raw = Arc::as_ptr(&hub) as *mut c_void;
+                sync_hotkeys_to_hub(&init_hotkeys, &hub, hub_raw);
                 let compositor = GpuCompositor::new().ok();
 
                 let overlay_handle = unsafe {
@@ -2091,7 +2203,12 @@ mod runtime {
                 };
 
                 let event_tap_handle = unsafe {
-                    spotink_mac_event_tap_start(on_hotkey_cb, on_wheel_hook_cb, hub_raw)
+                    spotink_mac_event_tap_start(
+                        on_hotkey_cb,
+                        on_wheel_hook_cb,
+                        on_perm_cb,
+                        hub_raw,
+                    )
                 };
 
                 let now = Instant::now();
@@ -2242,6 +2359,10 @@ mod runtime {
                                         runtime.sync_ui();
                                     }
                                 }
+                                MacEvent::PermissionsChanged => {
+                                    runtime.refresh_permissions();
+                                    runtime.sync_ui();
+                                }
                                 MacEvent::NewFrame => {}
                             }
                             if runtime.quit_requested {
@@ -2261,6 +2382,8 @@ mod runtime {
                 }
 
                 unsafe {
+                    spotink_mac_hide_toolbar_tooltip();
+                    spotink_mac_unregister_carbon_hotkeys();
                     spotink_mac_event_tap_stop(runtime.event_tap_handle);
                     spotink_mac_capture_stop(runtime.display_capture_handle);
                     spotink_mac_capture_stop(runtime.window_capture_handle);

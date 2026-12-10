@@ -39,10 +39,6 @@ pub fn current_platform() -> &'static str {
     {
         "macos"
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        "linux"
-    }
 }
 
 pub fn current_display_server() -> &'static str {
@@ -54,25 +50,6 @@ pub fn current_display_server() -> &'static str {
     {
         "quartz"
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if std::env::var("WAYLAND_DISPLAY")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-            || std::env::var("XDG_SESSION_TYPE")
-                .map(|v| v.eq_ignore_ascii_case("wayland"))
-                .unwrap_or(false)
-        {
-            "wayland"
-        } else if std::env::var("DISPLAY")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-        {
-            "x11"
-        } else {
-            "unknown"
-        }
-    }
 }
 
 pub fn default_platform_permissions() -> (bool, bool, Option<String>) {
@@ -83,19 +60,6 @@ pub fn default_platform_permissions() -> (bool, bool, Option<String>) {
     #[cfg(target_os = "macos")]
     {
         (false, false, None)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if current_display_server() == "wayland" {
-            let info = crate::engine::linux::wayland::current_wayland_info();
-            (true, true, Some(info.notice))
-        } else {
-            (true, true, None)
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "linux")))]
-    {
-        (true, true, None)
     }
 }
 
@@ -406,6 +370,7 @@ pub enum EngineCommand {
     SetLaunchAtStartup(bool),
     ResetAllConfig,
     PrepareForSettings,
+    RefreshPermissions,
     Shutdown,
 }
 

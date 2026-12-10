@@ -34,6 +34,11 @@ typedef struct {
     uint32_t modifiers;  // bit0=Shift, bit1=Ctrl, bit2=Option, bit3=Cmd
 } SpotInkMacMouseEvent;
 
+typedef struct {
+    uint16_t keycode;
+    uint32_t modifiers;  // bit0=Shift, bit1=Ctrl, bit2=Option, bit3=Cmd
+} SpotInkMacHotkeySpec;
+
 typedef void (*SpotInkMouseCb)(void *ctx, SpotInkMacMouseEvent ev);
 typedef void (*SpotInkRegionCb)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
 typedef void (*SpotInkLiveOutputClosedCb)(void *ctx);
@@ -47,6 +52,8 @@ typedef void (*SpotInkFrameCb)(
 );
 typedef uint8_t (*SpotInkHotkeyCb)(void *ctx, uint16_t keycode, uint32_t modifiers);
 typedef uint8_t (*SpotInkWheelHookCb)(void *ctx, int32_t delta_steps, uint32_t modifiers);
+typedef void (*SpotInkCarbonHotkeyCb)(void *ctx, uint32_t index);
+typedef void (*SpotInkPermCb)(void *ctx);
 
 // Permissions
 uint8_t spotink_mac_check_screen_recording(void);
@@ -61,8 +68,19 @@ void spotink_mac_cursor_norm(
     float *out_ny
 );
 
-// Toolbar configuration
+// Toolbar configuration, hover cursor & floating tooltip
 void spotink_mac_configure_toolbar_window(void *ns_window_ptr);
+void spotink_mac_set_toolbar_cursor(void *ns_window_ptr, int32_t kind);
+void spotink_mac_show_toolbar_tooltip(
+    void *ns_window_ptr,
+    const char *utf8_text,
+    double x_pt,
+    double y_pt,
+    double w_pt,
+    double h_pt,
+    uint8_t is_dark
+);
+void spotink_mac_hide_toolbar_tooltip(void);
 
 // Overlay panel
 void *spotink_mac_overlay_create(
@@ -175,10 +193,19 @@ void *spotink_mac_capture_start_window(
 );
 void spotink_mac_capture_stop(void *handle);
 
-// CGEventTap global hotkeys & mouse wheel hook
+// CGEventTap & Carbon global hotkeys + mouse wheel hook
+void spotink_mac_register_carbon_hotkeys(
+    const SpotInkMacHotkeySpec *specs,
+    uint32_t count,
+    uint8_t *out_registered,
+    SpotInkCarbonHotkeyCb cb,
+    void *ctx
+);
+void spotink_mac_unregister_carbon_hotkeys(void);
 void *spotink_mac_event_tap_start(
     SpotInkHotkeyCb hk_cb,
     SpotInkWheelHookCb wheel_cb,
+    SpotInkPermCb perm_cb,
     void *ctx
 );
 void spotink_mac_event_tap_stop(void *handle);

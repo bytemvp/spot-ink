@@ -54,10 +54,6 @@ fn apply_toolbar_native_setup(win: &WebviewWindow, shared: &Arc<SharedAppState>,
         crate::engine::macos::configure_toolbar_window(win);
         let _ = win.set_content_protected(exclude);
     }
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    {
-        let _ = win.set_content_protected(exclude);
-    }
 }
 
 fn apply_settings_native_theme(win: &WebviewWindow, is_dark: bool) {
@@ -517,6 +513,7 @@ fn open_config_folder() {
 fn check_platform_permissions(app: AppHandle, state: State<'_, Arc<SharedAppState>>) {
     #[cfg(target_os = "macos")]
     {
+        state.send_cmd(EngineCommand::RefreshPermissions);
         let (sr, ax) = crate::engine::macos::permissions::check_permissions();
         let snapshot = {
             let mut ui = state.ui.write();
@@ -535,6 +532,38 @@ fn open_permission_settings(kind: String) {
     {
         crate::engine::macos::permissions::open_permission_settings(&kind);
     }
+}
+
+#[tauri::command]
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn mac_set_toolbar_cursor(app: AppHandle, kind: i32) {
+    #[cfg(target_os = "macos")]
+    if let Some(win) = app.get_webview_window("toolbar") {
+        crate::engine::macos::set_toolbar_cursor(&win, kind);
+    }
+}
+
+#[tauri::command]
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn mac_show_toolbar_tooltip(
+    app: AppHandle,
+    text: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    is_dark: bool,
+) {
+    #[cfg(target_os = "macos")]
+    if let Some(win) = app.get_webview_window("toolbar") {
+        crate::engine::macos::show_toolbar_tooltip(&win, &text, x, y, w, h, is_dark);
+    }
+}
+
+#[tauri::command]
+fn mac_hide_toolbar_tooltip() {
+    #[cfg(target_os = "macos")]
+    crate::engine::macos::hide_toolbar_tooltip();
 }
 
 fn is_position_on_monitors(monitors: &[MonitorInfo], x: i32, y: i32) -> bool {
@@ -603,6 +632,8 @@ fn toggle_toolbar_visibility(app: AppHandle, state: State<'_, Arc<SharedAppState
     if let Some(win) = app.get_webview_window("toolbar") {
         let visible = win.is_visible().unwrap_or(true);
         if visible {
+            #[cfg(target_os = "macos")]
+            crate::engine::macos::hide_toolbar_tooltip();
             let _ = win.hide();
         } else {
             let _ = win.show();
@@ -684,6 +715,8 @@ fn setup_tray(app: &AppHandle, shared: Arc<SharedAppState>) -> tauri::Result<()>
                 if let Some(win) = app.get_webview_window("toolbar") {
                     let visible = win.is_visible().unwrap_or(true);
                     if visible {
+                        #[cfg(target_os = "macos")]
+                        crate::engine::macos::hide_toolbar_tooltip();
                         let _ = win.hide();
                     } else {
                         let _ = win.show();
@@ -828,6 +861,9 @@ pub fn run() {
             open_settings_window,
             close_settings_window,
             toggle_toolbar_visibility,
+            mac_set_toolbar_cursor,
+            mac_show_toolbar_tooltip,
+            mac_hide_toolbar_tooltip,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

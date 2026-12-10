@@ -191,9 +191,8 @@ fn sample_ann_bilinear_bgra(ann_rgba: &[u8], w: u32, h: u32, u: f32, v: f32) -> 
 }
 
 /// Shared 4-layer CPU software compositor matching `composite.wgsl`.
-/// Outputs premultiplied BGRA8 (`[B, G, R, A]`) suitable for both Wayland `WL_SHM_FORMAT_ARGB8888`
-/// and X11 32-bit `XPutImage`, plus opaque RGBA8 offscreen screenshots.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// Outputs premultiplied BGRA8 (`[B, G, R, A]`) plus opaque RGBA8 offscreen screenshots.
+#[allow(dead_code)]
 pub struct SoftwareCompositor {
     ann_cache: AnnotationLayerCache,
     live_bg: Option<GpuFrame>,
@@ -203,7 +202,7 @@ pub struct SoftwareCompositor {
     output_bgra: Vec<u8>,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[allow(dead_code)]
 impl SoftwareCompositor {
     pub fn new() -> Self {
         Self {

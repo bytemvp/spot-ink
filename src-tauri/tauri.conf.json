@@ -63,18 +63,6 @@
       "minimumSystemVersion": "12.3",
       "infoPlist": "Info.plist"
     },
-    "linux": {
-      "appimage": {
-        "bundleMediaFramework": false
-      },
-      "deb": {
-        "section": "utils",
-        "priority": "optional"
-      },
-      "rpm": {
-        "release": "1"
-      }
-    },
     "windows": {
       "nsis": {
         "installMode": "currentUser",

@@ -92,6 +92,11 @@ export const ToolbarApp: React.FC = () => {
     collapsed: store.toolbar_collapsed,
     vertical: isVertical,
   });
+  const macCursorRef = useRef<number>(0);
+  const macTipTimerRef = useRef<number | null>(null);
+  const macTipElRef = useRef<HTMLElement | null>(null);
+  const macTipShownRef = useRef<boolean>(false);
+  const isDarkRef = useRef<boolean>(store.theme !== "light");
 
   const cycleRegionAspect = () => {
     const order: RegionAspectPreset[] = ["landscape16x9", "portrait9x16", "free"];
@@ -124,8 +129,113 @@ export const ToolbarApp: React.FC = () => {
   }, [store.last_screenshot_at]);
 
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", store.theme !== "light");
+    const dark = store.theme !== "light";
+    isDarkRef.current = dark;
+    document.documentElement.classList.toggle("dark", dark);
   }, [store.theme]);
+
+  const clearMacTooltip = useCallback(() => {
+    if (macTipTimerRef.current !== null) {
+      window.clearTimeout(macTipTimerRef.current);
+      macTipTimerRef.current = null;
+    }
+    macTipElRef.current = null;
+    if (macTipShownRef.current) {
+      macTipShownRef.current = false;
+      void api.macHideToolbarTooltip();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (store.platform !== "macos") return;
+
+    const setCursor = (kind: number) => {
+      if (macCursorRef.current !== kind) {
+        macCursorRef.current = kind;
+        void api.macSetToolbarCursor(kind);
+      }
+    };
+
+    const onMouseOver = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+
+      if (target.closest("[data-tauri-drag-region]")) {
+        setCursor(2);
+      } else if (target.closest("button:not(:disabled), [role='button']")) {
+        setCursor(1);
+      } else {
+        setCursor(0);
+      }
+
+      const tipTarget = target.closest<HTMLElement>("[title], [data-mac-tip]");
+      if (!tipTarget) {
+        clearMacTooltip();
+        return;
+      }
+
+      const attrTitle = tipTarget.getAttribute("title");
+      if (attrTitle !== null) {
+        tipTarget.dataset.macTip = attrTitle;
+        tipTarget.removeAttribute("title");
+      }
+
+      if (tipTarget === macTipElRef.current) return;
+      clearMacTooltip();
+
+      const tip = tipTarget.dataset.macTip?.trim();
+      if (!tip) return;
+
+      macTipElRef.current = tipTarget;
+      macTipTimerRef.current = window.setTimeout(() => {
+        macTipTimerRef.current = null;
+        if (macTipElRef.current !== tipTarget || !tipTarget.isConnected) return;
+        const rect = tipTarget.getBoundingClientRect();
+        macTipShownRef.current = true;
+        void api.macShowToolbarTooltip(
+          tip,
+          rect.left,
+          rect.top,
+          rect.width,
+          rect.height,
+          isDarkRef.current
+        );
+      }, 300);
+    };
+
+    const onMouseOut = (e: MouseEvent) => {
+      const related = e.relatedTarget as Node | null;
+      if (macTipElRef.current && (!related || !macTipElRef.current.contains(related))) {
+        clearMacTooltip();
+      }
+      if (!related) {
+        setCursor(0);
+      }
+    };
+
+    const onMouseDown = () => {
+      clearMacTooltip();
+    };
+
+    document.addEventListener("mouseover", onMouseOver, true);
+    document.addEventListener("mouseout", onMouseOut, true);
+    document.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("blur", clearMacTooltip);
+    return () => {
+      document.removeEventListener("mouseover", onMouseOver, true);
+      document.removeEventListener("mouseout", onMouseOut, true);
+      document.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("blur", clearMacTooltip);
+      clearMacTooltip();
+      setCursor(0);
+    };
+  }, [store.platform, clearMacTooltip]);
+
+  useEffect(() => {
+    if (store.platform === "macos") {
+      clearMacTooltip();
+    }
+  }, [store.platform, store.toolbar_collapsed, isVertical, drawingActive, zoomActive, clearMacTooltip]);
 
   const clearPendingOrchestration = useCallback(() => {
     if (shrinkTimerRef.current !== null) {
@@ -467,12 +577,16 @@ export const ToolbarApp: React.FC = () => {
                       onClick={() => store.setStrokeWidth(w.value)}
                       className={`toolbar-btn w-6 h-6 rounded-lg flex items-center justify-center ${
                         active
-                          ? "bg-zinc-200 ring-1 ring-zinc-400 dark:bg-white/20 dark:ring-0"
+                          ? "bg-blue-600/15 ring-1 ring-blue-500/80 dark:bg-blue-500/25 dark:ring-1 dark:ring-blue-400/80"
                           : "hover:bg-zinc-200/80 dark:hover:bg-white/10"
                       }`}
                       title={w.label}
                     >
-                      <span className={`${w.dot} rounded-full bg-zinc-800 dark:bg-zinc-100 block`} />
+                      <span
+                        className={`${w.dot} rounded-full block ${
+                          active ? "bg-blue-600 dark:bg-blue-300" : "bg-zinc-800 dark:bg-zinc-100"
+                        }`}
+                      />
                     </button>
                   );
                 })}

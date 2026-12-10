@@ -61,6 +61,13 @@ pub struct SpotInkMacMouseEvent {
     pub modifiers: u32,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SpotInkMacHotkeySpec {
+    pub keycode: u16,
+    pub modifiers: u32,
+}
+
 pub type SpotInkMouseCb = extern "C" fn(ctx: *mut c_void, ev: SpotInkMacMouseEvent);
 pub type SpotInkRegionCb = extern "C" fn(ctx: *mut c_void, x: i32, y: i32, w: i32, h: i32);
 pub type SpotInkLiveOutputClosedCb = extern "C" fn(ctx: *mut c_void);
@@ -74,6 +81,8 @@ pub type SpotInkFrameCb = extern "C" fn(
 );
 pub type SpotInkHotkeyCb = extern "C" fn(ctx: *mut c_void, keycode: u16, modifiers: u32) -> u8;
 pub type SpotInkWheelHookCb = extern "C" fn(ctx: *mut c_void, delta_steps: i32, modifiers: u32) -> u8;
+pub type SpotInkCarbonHotkeyCb = extern "C" fn(ctx: *mut c_void, index: u32);
+pub type SpotInkPermCb = extern "C" fn(ctx: *mut c_void);
 
 extern "C" {
     pub fn spotink_mac_check_screen_recording() -> u8;
@@ -88,6 +97,17 @@ extern "C" {
     );
 
     pub fn spotink_mac_configure_toolbar_window(ns_window_ptr: *mut c_void);
+    pub fn spotink_mac_set_toolbar_cursor(ns_window_ptr: *mut c_void, kind: i32);
+    pub fn spotink_mac_show_toolbar_tooltip(
+        ns_window_ptr: *mut c_void,
+        utf8_text: *const c_char,
+        x_pt: f64,
+        y_pt: f64,
+        w_pt: f64,
+        h_pt: f64,
+        is_dark: u8,
+    );
+    pub fn spotink_mac_hide_toolbar_tooltip();
 
     pub fn spotink_mac_overlay_create(
         x_px: i32,
@@ -196,9 +216,18 @@ extern "C" {
     ) -> *mut c_void;
     pub fn spotink_mac_capture_stop(handle: *mut c_void);
 
+    pub fn spotink_mac_register_carbon_hotkeys(
+        specs: *const SpotInkMacHotkeySpec,
+        count: u32,
+        out_registered: *mut u8,
+        cb: SpotInkCarbonHotkeyCb,
+        ctx: *mut c_void,
+    );
+    pub fn spotink_mac_unregister_carbon_hotkeys();
     pub fn spotink_mac_event_tap_start(
         hk_cb: SpotInkHotkeyCb,
         wheel_cb: SpotInkWheelHookCb,
+        perm_cb: SpotInkPermCb,
         ctx: *mut c_void,
     ) -> *mut c_void;
     pub fn spotink_mac_event_tap_stop(handle: *mut c_void);
