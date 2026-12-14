@@ -3,6 +3,11 @@
 All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
 所有对 **SpotInk · 划重点** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
 
+## [v0.3.8] - 2026-12-14
+
+### Added / 新增
+- **Settings Window Pin Toggle / 设置窗口置顶开关**: The settings window is no longer forced always-on-top by default; a new pin button in its header toggles always-on-top and the choice is persisted (settings_always_on_top, reset by *Reset all config*). / 设置窗口默认不再强制置顶，头部新增置顶/取消置顶按钮，状态持久化保存（settings_always_on_top），重置配置时恢复为不置顶。
+
 ## [v0.3.7] - 2026-12-10
 
 ### Changed / 变更
