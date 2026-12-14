@@ -1882,6 +1882,7 @@ mod runtime {
                         ui.theme = cfg.theme;
                         ui.orientation = cfg.orientation;
                         ui.toolbar_collapsed = cfg.toolbar_collapsed;
+                        ui.settings_always_on_top = cfg.settings_always_on_top;
                         ui.hide_toolbar_from_capture = cfg.hide_toolbar_from_capture;
                     }
                     *self.shared.config.write() = AppConfig {

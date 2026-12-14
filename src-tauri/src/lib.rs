@@ -21,7 +21,8 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, 
 use windows::Win32::Foundation::{HWND, RECT};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    GetWindowRect, SetWindowPos, HWND_NOTOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER,
 };
 
 fn apply_toolbar_capture_exclusion(win: &WebviewWindow, exclude: bool) {
@@ -70,6 +71,29 @@ fn apply_settings_native_theme(win: &WebviewWindow, is_dark: bool) {
         } else {
             tauri::Theme::Light
         }));
+    }
+}
+
+/// Applies the settings window's always-on-top state. On Windows a `false`
+/// value also forces `HWND_NOTOPMOST` so the window reliably leaves the
+/// topmost band (Tauri's setter is not always enough after a topmost enforce).
+fn apply_settings_always_on_top(win: &WebviewWindow, pinned: bool) {
+    let _ = win.set_always_on_top(pinned);
+    #[cfg(target_os = "windows")]
+    if !pinned {
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(hwnd.0 as *mut _),
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                );
+            }
+        }
     }
 }
 
@@ -138,6 +162,22 @@ fn set_hide_toolbar_from_capture(
     state.ui.write().hide_toolbar_from_capture = exclude;
     state.config.write().hide_toolbar_from_capture = exclude;
     state.schedule_config_save();
+    let snapshot = state.ui.read().clone();
+    let _ = app.emit("state-changed", snapshot);
+}
+
+#[tauri::command]
+fn set_settings_always_on_top(
+    app: AppHandle,
+    state: State<'_, Arc<SharedAppState>>,
+    pinned: bool,
+) {
+    state.ui.write().settings_always_on_top = pinned;
+    state.config.write().settings_always_on_top = pinned;
+    state.schedule_config_save();
+    if let Some(win) = app.get_webview_window("settings") {
+        apply_settings_always_on_top(&win, pinned);
+    }
     let snapshot = state.ui.read().clone();
     let _ = app.emit("state-changed", snapshot);
 }
@@ -492,6 +532,7 @@ fn reset_all_config(app: AppHandle, state: State<'_, Arc<SharedAppState>>) {
     }
     if let Some(win) = app.get_webview_window("settings") {
         apply_settings_native_theme(&win, true);
+        apply_settings_always_on_top(&win, false);
     }
     state.send_cmd(EngineCommand::ResetAllConfig);
 }
@@ -613,7 +654,8 @@ fn open_settings_window(app: AppHandle, state: State<'_, Arc<SharedAppState>>) {
         state.send_cmd(EngineCommand::PrepareForSettings);
         let is_dark = state.ui.read().theme != "light";
         apply_settings_native_theme(&win, is_dark);
-        let _ = win.set_always_on_top(true);
+        let pinned = state.config.read().settings_always_on_top;
+        apply_settings_always_on_top(&win, pinned);
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
@@ -761,7 +803,8 @@ fn setup_tray(app: &AppHandle, shared: Arc<SharedAppState>) -> tauri::Result<()>
                 if let Some(win) = app.get_webview_window("settings") {
                     let is_dark = shared.ui.read().theme != "light";
                     apply_settings_native_theme(&win, is_dark);
-                    let _ = win.set_always_on_top(true);
+                    let pinned = shared.config.read().settings_always_on_top;
+                    apply_settings_always_on_top(&win, pinned);
                     let _ = win.show();
                     let _ = win.unminimize();
                     let _ = win.set_focus();
@@ -814,6 +857,7 @@ pub fn run() {
             reset_palette,
             set_auto_clear_on_click_through,
             set_hide_toolbar_from_capture,
+            set_settings_always_on_top,
             set_toolbar_collapsed,
             set_toolbar_orientation,
             set_theme,

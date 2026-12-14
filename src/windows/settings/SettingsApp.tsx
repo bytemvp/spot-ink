@@ -10,6 +10,8 @@ import {
   Monitor,
   Moon,
   Palette,
+  Pin,
+  PinOff,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -164,6 +166,27 @@ export const SettingsApp: React.FC = () => {
               <>
                 <Moon className="w-3.5 h-3.5 text-sky-600 shrink-0" />
                 <span>黑夜</span>
+              </>
+            )}
+          </button>
+          <button
+            onClick={() => store.setSettingsAlwaysOnTop(!store.settings_always_on_top)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs whitespace-nowrap shrink-0 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-200 dark:border-white/10 transition-colors"
+            title={
+              store.settings_always_on_top
+                ? "当前：设置窗口已置顶，点击取消置顶"
+                : "当前：设置窗口未置顶，点击置顶"
+            }
+          >
+            {store.settings_always_on_top ? (
+              <>
+                <Pin className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>已置顶</span>
+              </>
+            ) : (
+              <>
+                <PinOff className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                <span>置顶</span>
               </>
             )}
           </button>

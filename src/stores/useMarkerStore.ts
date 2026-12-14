@@ -24,6 +24,7 @@ interface MarkerStore extends UiStateSnapshot {
   resetPalette: () => Promise<void>;
   setAutoClear: (enabled: boolean) => Promise<void>;
   setHideFromCapture: (exclude: boolean) => Promise<void>;
+  setSettingsAlwaysOnTop: (pinned: boolean) => Promise<void>;
   setCollapsed: (collapsed: boolean) => Promise<void>;
   setOrientation: (orientation: "horizontal" | "vertical") => Promise<void>;
   setTheme: (theme: ThemeMode) => Promise<void>;
@@ -86,6 +87,7 @@ const DEFAULT_STATE: UiStateSnapshot = {
   active_monitor_id: 0,
   toolbar_visible: true,
   toolbar_collapsed: false,
+  settings_always_on_top: false,
   orientation: "horizontal",
   theme: "dark",
   zoom_mode: "off",
@@ -160,6 +162,7 @@ export const useMarkerStore = create<MarkerStore>((set) => ({
   resetPalette: () => api.resetPalette(),
   setAutoClear: (enabled) => api.setAutoClearOnClickThrough(enabled),
   setHideFromCapture: (exclude) => api.setHideToolbarFromCapture(exclude),
+  setSettingsAlwaysOnTop: (pinned) => api.setSettingsAlwaysOnTop(pinned),
   setCollapsed: (collapsed) => api.setToolbarCollapsed(collapsed),
   setOrientation: (orientation) => api.setToolbarOrientation(orientation),
   setTheme: (theme) => api.setTheme(theme),

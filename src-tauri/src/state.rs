@@ -218,6 +218,7 @@ pub struct UiStateSnapshot {
     pub active_monitor_id: usize,
     pub toolbar_visible: bool,
     pub toolbar_collapsed: bool,
+    pub settings_always_on_top: bool,
     pub orientation: String,
     pub theme: String,
     // M2: Zoom / Freeze / Spotlight state
@@ -279,6 +280,7 @@ impl Default for UiStateSnapshot {
             active_monitor_id: 0,
             toolbar_visible: true,
             toolbar_collapsed: false,
+            settings_always_on_top: false,
             orientation: "horizontal".to_string(),
             theme: "dark".to_string(),
             zoom_mode: ZoomMode::Off,
@@ -403,6 +405,7 @@ impl SharedAppState {
             hide_toolbar_from_capture: cfg.hide_toolbar_from_capture,
             auto_clear_on_click_through: cfg.auto_clear_on_click_through,
             toolbar_collapsed: cfg.toolbar_collapsed,
+            settings_always_on_top: cfg.settings_always_on_top,
             orientation: cfg.orientation.clone(),
             theme: cfg.theme.clone(),
             zoom_capture_mode: cfg.zoom_capture_mode,

@@ -95,6 +95,8 @@ pub struct AppConfig {
     #[serde(default = "default_theme")]
     pub theme: String,
     pub toolbar_collapsed: bool,
+    #[serde(default)]
+    pub settings_always_on_top: bool,
     pub toolbar_position: Option<(i32, i32)>,
     pub preferred_monitor_name: Option<String>,
     #[serde(default = "default_zoom_capture_mode")]
@@ -137,6 +139,7 @@ impl Default for AppConfig {
             orientation: default_orientation(),
             theme: default_theme(),
             toolbar_collapsed: false,
+            settings_always_on_top: false,
             toolbar_position: None,
             preferred_monitor_name: None,
             zoom_capture_mode: default_zoom_capture_mode(),

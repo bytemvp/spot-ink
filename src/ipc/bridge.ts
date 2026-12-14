@@ -63,6 +63,7 @@ export interface UiStateSnapshot {
   active_monitor_id: number;
   toolbar_visible: boolean;
   toolbar_collapsed: boolean;
+  settings_always_on_top: boolean;
   orientation: "horizontal" | "vertical";
   theme: ThemeMode;
   // M2: Zoom / Freeze / Spotlight
@@ -119,6 +120,8 @@ export const api = {
     invoke<void>("set_auto_clear_on_click_through", { enabled }),
   setHideToolbarFromCapture: (exclude: boolean) =>
     invoke<void>("set_hide_toolbar_from_capture", { exclude }),
+  setSettingsAlwaysOnTop: (pinned: boolean) =>
+    invoke<void>("set_settings_always_on_top", { pinned }),
   setToolbarCollapsed: (collapsed: boolean) =>
     invoke<void>("set_toolbar_collapsed", { collapsed }),
   setToolbarOrientation: (orientation: "horizontal" | "vertical") =>

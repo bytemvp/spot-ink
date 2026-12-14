@@ -171,13 +171,18 @@ pub fn set_overlay_click_through(hwnd: HWND, click_through: bool) {
 }
 
 /// Enforces strict topmost window stacking:
-///   ToolbarWindow (top) > SettingsWindow (when visible) > RegionFrameWindow (when visible) > LensInteractionWindow (when visible) > OverlayWindow (bottom).
+///   ToolbarWindow (top) > SettingsWindow (when visible and pinned) > RegionFrameWindow (when visible) > LensInteractionWindow (when visible) > OverlayWindow (bottom).
+///
+/// `settings_pinned` mirrors the user's "settings always on top" preference:
+/// when it is `false` the settings window is left out of the topmost band
+/// instead of being forced to `HWND_TOPMOST`.
 pub fn enforce_z_order(
     toolbar_hwnd: HWND,
     settings_hwnd: HWND,
     region_frame_hwnd: Option<HWND>,
     lens_frame_hwnd: Option<HWND>,
     overlay_hwnd: HWND,
+    settings_pinned: bool,
 ) {
     unsafe {
         if !overlay_hwnd.0.is_null() {
@@ -217,7 +222,10 @@ pub fn enforce_z_order(
                 );
             }
         }
-        if !settings_hwnd.0.is_null() && IsWindowVisible(settings_hwnd).as_bool() {
+        if settings_pinned
+            && !settings_hwnd.0.is_null()
+            && IsWindowVisible(settings_hwnd).as_bool()
+        {
             let _ = SetWindowPos(
                 settings_hwnd,
                 HWND_TOPMOST,

@@ -279,7 +279,15 @@ impl EngineRuntime {
         let settings = HWND(self.shared.settings_hwnd() as *mut _);
         let frame_hwnd = self.region_frame.as_ref().map(|f| f.hwnd());
         let lens_hwnd = self.lens_frame.as_ref().map(|f| f.hwnd());
-        enforce_z_order(toolbar, settings, frame_hwnd, lens_hwnd, self.hwnd);
+        let settings_pinned = self.shared.config.read().settings_always_on_top;
+        enforce_z_order(
+            toolbar,
+            settings,
+            frame_hwnd,
+            lens_hwnd,
+            self.hwnd,
+            settings_pinned,
+        );
     }
 
     fn reveal_from_second_instance(&mut self) {
@@ -1555,6 +1563,7 @@ impl EngineRuntime {
                         let mut ui = self.shared.ui.write();
                         ui.hide_toolbar_from_capture = cfg.hide_toolbar_from_capture;
                         ui.toolbar_collapsed = cfg.toolbar_collapsed;
+                        ui.settings_always_on_top = cfg.settings_always_on_top;
                         ui.orientation = cfg.orientation.clone();
                         ui.theme = cfg.theme.clone();
                     }
