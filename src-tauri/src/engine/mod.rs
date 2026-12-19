@@ -39,7 +39,7 @@ use super::annotation::{AnnotationEngine, NormPoint};
 use super::capture::capture_monitor_snapshot;
 use super::effects::{
     apply_lens_drag, hit_test_lens, is_visual_point_in_lens, lens_base_rect, lens_transform,
-    EffectState, LensHitZone, NormRect,
+    normalize_cursor_pixel, EffectState, LensHitZone, NormRect,
 };
 use super::hotkey::{
     default_hotkey_map, install_wheel_hook, register_drawing_hotkeys, register_escape_hotkey,
@@ -404,8 +404,8 @@ impl EngineRuntime {
         unsafe {
             let mut pt = POINT::default();
             if GetCursorPos(&mut pt).is_ok() {
-                let nx = ((pt.x - mon.x) as f32 / mon.width.max(1) as f32).clamp(0.0, 1.0);
-                let ny = ((pt.y - mon.y) as f32 / mon.height.max(1) as f32).clamp(0.0, 1.0);
+                let nx = normalize_cursor_pixel(pt.x as f32, mon.x as f32, mon.width as f32);
+                let ny = normalize_cursor_pixel(pt.y as f32, mon.y as f32, mon.height as f32);
                 return (nx, ny);
             }
         }
@@ -2154,8 +2154,8 @@ impl EngineRuntime {
         let (cx, cy) = unsafe {
             if GetCursorPos(&mut pt).is_ok() {
                 (
-                    ((pt.x - mon.x) as f32 / mon.width.max(1) as f32).clamp(0.0, 1.0),
-                    ((pt.y - mon.y) as f32 / mon.height.max(1) as f32).clamp(0.0, 1.0),
+                    normalize_cursor_pixel(pt.x as f32, mon.x as f32, mon.width as f32),
+                    normalize_cursor_pixel(pt.y as f32, mon.y as f32, mon.height as f32),
                 )
             } else {
                 self.effects.cursor_norm

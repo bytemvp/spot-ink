@@ -149,6 +149,13 @@ pub struct AnimationStepResult {
     pub zoom_closed: bool,
 }
 
+/// Whether a single follow axis still needs smoothing toward `cursor`, including
+/// the stricter convergence requirement at exact monitor boundaries (0.0 / 1.0).
+fn is_follow_axis_animating(lens: f32, cursor: f32) -> bool {
+    let diff = (lens - cursor).abs();
+    diff > 0.00015 || ((cursor == 0.0 || cursor == 1.0) && diff > 1e-6)
+}
+
 fn ease_out_cubic(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);
     1.0 - u * u * u
@@ -221,13 +228,12 @@ pub fn lens_transform(
         bottom: dest_top + dest_h,
     };
 
-    // Keep source sampling centered on the clamped viewport center so desktop point stays aligned
-    let center_x = dest_left + dest_w * 0.5;
-    let center_y = dest_top + dest_h * 0.5;
+    // Cursor-anchored source mapping: keeps `desktop_to_visual(cx, cy) == (cx, cy)`
+    // everywhere, including when the viewport is pinned against a monitor edge.
     let src_w = (dest_w / scale).clamp(16.0, mon_w);
     let src_h = (dest_h / scale).clamp(16.0, mon_h);
-    let src_left = (center_x - src_w * 0.5).clamp(0.0, (mon_w - src_w).max(0.0));
-    let src_top = (center_y - src_h * 0.5).clamp(0.0, (mon_h - src_h).max(0.0));
+    let src_left = (cx - (cx - dest_left) / scale).clamp(0.0, (mon_w - src_w).max(0.0));
+    let src_top = (cy - (cy - dest_top) / scale).clamp(0.0, (mon_h - src_h).max(0.0));
     let src = FloatRect {
         left: src_left,
         top: src_top,
@@ -243,6 +249,17 @@ pub fn lens_transform(
         dst_local_y: dest_top,
     };
     (dest, src, transform)
+}
+
+/// Maps a monitor-local pixel coordinate in `[origin, origin + extent - 1.0]`
+/// to normalized `[0.0, 1.0]`, so the rightmost/bottommost pixel reaches `1.0`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn normalize_cursor_pixel(coord: f32, origin: f32, extent: f32) -> f32 {
+    if extent > 1.0 {
+        ((coord - origin) / (extent - 1.0)).clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
 }
 
 pub fn is_visual_point_in_lens(dest: FloatRect, shape: LensShape, vx: f32, vy: f32) -> bool {
@@ -367,26 +384,33 @@ pub fn apply_lens_drag(
     match shape {
         LensShape::Circle => {
             let diam_px = (start_size * dpi).clamp(80.0, mon_w.min(mon_h));
-            let cx0 = (start_norm.0.clamp(0.0, 1.0) * mon_w)
-                .clamp(diam_px * 0.5, (mon_w - diam_px * 0.5).max(diam_px * 0.5));
-            let cy0 = (start_norm.1.clamp(0.0, 1.0) * mon_h)
-                .clamp(diam_px * 0.5, (mon_h - diam_px * 0.5).max(diam_px * 0.5));
+            let focus_x0 = start_norm.0.clamp(0.0, 1.0) * mon_w;
+            let focus_y0 = start_norm.1.clamp(0.0, 1.0) * mon_h;
 
             if zone == LensHitZone::CircleRim {
-                let start_r = (start_px.0 - cx0).hypot(start_px.1 - cy0);
-                let cur_r = (cur_px.0 - cx0).hypot(cur_px.1 - cy0);
+                // Measure rim drag against the visual clamped circle center so an
+                // edge-pinned lens still tracks the visible rim accurately.
+                let half = diam_px * 0.5;
+                let vis_cx0 = focus_x0.clamp(half, (mon_w - half).max(half));
+                let vis_cy0 = focus_y0.clamp(half, (mon_h - half).max(half));
+                let start_r = (start_px.0 - vis_cx0).hypot(start_px.1 - vis_cy0);
+                let cur_r = (cur_px.0 - vis_cx0).hypot(cur_px.1 - vis_cy0);
                 let delta_diam = (cur_r - start_r) * 2.0 / dpi;
                 let max_logical = (mon_w.min(mon_h) / dpi).clamp(160.0, 900.0);
                 let next_size = (start_size + delta_diam).clamp(160.0, max_logical);
-                let next_r = (next_size * dpi) * 0.5;
-                let cx = cx0.clamp(next_r, (mon_w - next_r).max(next_r));
-                let cy = cy0.clamp(next_r, (mon_h - next_r).max(next_r));
-                return ((cx / mon_w, cy / mon_h), start_w, start_h, next_size);
+                // Preserve the edge-pinned focus instead of snapping it inward.
+                return (
+                    (start_norm.0.clamp(0.0, 1.0), start_norm.1.clamp(0.0, 1.0)),
+                    start_w,
+                    start_h,
+                    next_size,
+                );
             }
 
-            let half = diam_px * 0.5;
-            let cx = (cx0 + dx).clamp(half, (mon_w - half).max(half));
-            let cy = (cy0 + dy).clamp(half, (mon_h - half).max(half));
+            // Move drag: keep focus unclamped by lens half-size so over-drag pans
+            // smoothly all the way to monitor edges (0.0 / 1.0).
+            let cx = (focus_x0 + dx).clamp(0.0, mon_w);
+            let cy = (focus_y0 + dy).clamp(0.0, mon_h);
             ((cx / mon_w, cy / mon_h), start_w, start_h, start_size)
         }
         LensShape::RoundedRect => {
@@ -394,18 +418,21 @@ pub fn apply_lens_drag(
             let h_px = (start_h * dpi).clamp(80.0, mon_h);
             let cx0 = start_norm.0.clamp(0.0, 1.0) * mon_w;
             let cy0 = start_norm.1.clamp(0.0, 1.0) * mon_h;
-            let mut left = (cx0 - w_px * 0.5).clamp(0.0, (mon_w - w_px).max(0.0));
-            let mut top = (cy0 - h_px * 0.5).clamp(0.0, (mon_h - h_px).max(0.0));
-            let mut right = left + w_px;
-            let mut bottom = top + h_px;
 
             if matches!(zone, LensHitZone::Interior | LensHitZone::MoveGrip) {
-                left = (left + dx).clamp(0.0, (mon_w - w_px).max(0.0));
-                top = (top + dy).clamp(0.0, (mon_h - h_px).max(0.0));
-                let cx = left + w_px * 0.5;
-                let cy = top + h_px * 0.5;
+                let cx = (cx0 + dx).clamp(0.0, mon_w);
+                let cy = (cy0 + dy).clamp(0.0, mon_h);
                 return ((cx / mon_w, cy / mon_h), start_w, start_h, start_size);
             }
+
+            let left0 = (cx0 - w_px * 0.5).clamp(0.0, (mon_w - w_px).max(0.0));
+            let top0 = (cy0 - h_px * 0.5).clamp(0.0, (mon_h - h_px).max(0.0));
+            let right0 = left0 + w_px;
+            let bottom0 = top0 + h_px;
+            let mut left = left0;
+            let mut top = top0;
+            let mut right = right0;
+            let mut bottom = bottom0;
 
             let min_w_px = (160.0 * dpi).min(mon_w);
             let min_h_px = (140.0 * dpi).min(mon_h);
@@ -443,8 +470,29 @@ pub fn apply_lens_drag(
 
             let next_w = ((right - left) / dpi).clamp(160.0, 1200.0);
             let next_h = ((bottom - top) / dpi).clamp(140.0, 900.0);
-            let cx = (left + right) * 0.5;
-            let cy = (top + bottom) * 0.5;
+            let new_w_px = (next_w * dpi).clamp(80.0, mon_w);
+            let new_h_px = (next_h * dpi).clamp(80.0, mon_h);
+
+            let was_left_pinned = left0 <= 0.5 && cx0 < (left0 + right0) * 0.5;
+            let was_right_pinned = right0 >= mon_w - 0.5 && cx0 > (left0 + right0) * 0.5;
+            let cx = if was_left_pinned && left <= 0.5 {
+                cx0.clamp(0.0, (new_w_px * 0.5).min(mon_w))
+            } else if was_right_pinned && right >= mon_w - 0.5 {
+                cx0.clamp((mon_w - new_w_px * 0.5).max(0.0), mon_w)
+            } else {
+                (left + right) * 0.5
+            };
+
+            let was_top_pinned = top0 <= 0.5 && cy0 < (top0 + bottom0) * 0.5;
+            let was_bottom_pinned = bottom0 >= mon_h - 0.5 && cy0 > (top0 + bottom0) * 0.5;
+            let cy = if was_top_pinned && top <= 0.5 {
+                cy0.clamp(0.0, (new_h_px * 0.5).min(mon_h))
+            } else if was_bottom_pinned && bottom >= mon_h - 0.5 {
+                cy0.clamp((mon_h - new_h_px * 0.5).max(0.0), mon_h)
+            } else {
+                (top + bottom) * 0.5
+            };
+
             ((cx / mon_w, cy / mon_h), next_w, next_h, start_size)
         }
     }
@@ -595,8 +643,8 @@ impl EffectState {
             || (self.current_zoom_factor - target_factor).abs() > 0.003
             || self.zoom_badge_ttl > 0.0
             || (!self.zoom_locked
-                && ((self.lens_norm.0 - self.cursor_norm.0).abs() > 0.00015
-                    || (self.lens_norm.1 - self.cursor_norm.1).abs() > 0.00015))
+                && (is_follow_axis_animating(self.lens_norm.0, self.cursor_norm.0)
+                    || is_follow_axis_animating(self.lens_norm.1, self.cursor_norm.1)))
     }
 
     pub fn needs_follow_loop(&self) -> bool {
@@ -623,9 +671,12 @@ impl EffectState {
         let mut overlay_dirty = false;
         let mut zoom_closed = false;
 
-        // Ignore sub-pixel resting sensor noise (<0.00025 ~ <0.5px on 2K)
+        // Ignore sub-pixel resting sensor noise (<0.00025 ~ <0.5px on 2K),
+        // but always register exact monitor-boundary targets so the edge is reachable.
         let cursor_moved = (self.cursor_norm.0 - cx).abs() > 0.00025
-            || (self.cursor_norm.1 - cy).abs() > 0.00025;
+            || (self.cursor_norm.1 - cy).abs() > 0.00025
+            || ((cx == 0.0 || cx == 1.0) && self.cursor_norm.0 != cx)
+            || ((cy == 0.0 || cy == 1.0) && self.cursor_norm.1 != cy);
         if cursor_moved {
             self.cursor_norm = (cx, cy);
             if self.spotlight_enabled && !self.spotlight_locked && !self.spotlight_selecting {
@@ -638,7 +689,9 @@ impl EffectState {
                 let lens_alpha = 1.0 - (-38.0 * dt).exp();
                 let dlx = self.cursor_norm.0 - self.lens_norm.0;
                 let dly = self.cursor_norm.1 - self.lens_norm.1;
-                if dlx.abs() > 0.00015 || dly.abs() > 0.00015 {
+                let x_animating = is_follow_axis_animating(self.lens_norm.0, self.cursor_norm.0);
+                let y_animating = is_follow_axis_animating(self.lens_norm.1, self.cursor_norm.1);
+                if x_animating || y_animating {
                     let next_lx = if dlx.abs() < 0.0004 {
                         self.cursor_norm.0
                     } else {
@@ -976,5 +1029,391 @@ mod tests {
         let (lvx, lvy) = lt.desktop_to_visual(ldx, ldy);
         assert!((lvx - (center_vx + 18.0)).abs() < 1e-3);
         assert!((lvy - (center_vy - 12.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn normalize_cursor_pixel_maps_pixel_range_to_unit_interval() {
+        let origin = 100.0;
+        let extent = 1920.0;
+        assert_eq!(normalize_cursor_pixel(origin, origin, extent), 0.0);
+        assert!((normalize_cursor_pixel(origin + extent - 1.0, origin, extent) - 1.0).abs() < 1e-6);
+        assert_eq!(normalize_cursor_pixel(origin - 50.0, origin, extent), 0.0);
+        assert_eq!(normalize_cursor_pixel(origin + extent + 50.0, origin, extent), 1.0);
+        assert!((normalize_cursor_pixel(origin + (extent - 1.0) * 0.5, origin, extent) - 0.5).abs() < 1e-6);
+        assert_eq!(normalize_cursor_pixel(origin, origin, 1.0), 0.5);
+        assert_eq!(normalize_cursor_pixel(origin, origin, 0.0), 0.5);
+    }
+
+    #[test]
+    fn lens_edges_reach_exact_desktop_bounds_and_keep_cursor_lockstep() {
+        let mon = test_mon();
+        let mon_w = mon.width as f32;
+        let mon_h = mon.height as f32;
+        let mut eff = EffectState::new();
+        eff.zoom_mode = ZoomMode::LocalLens;
+        eff.lens_shape = LensShape::RoundedRect;
+        eff.lens_width = 480.0;
+        eff.lens_height = 320.0;
+        eff.current_zoom_factor = 2.5;
+        eff.target_zoom_factor = 2.5;
+        eff.zoom_open_progress = 1.0;
+
+        let cases = [
+            ((0.0, 0.5), true, false, false, false),
+            ((1.0, 0.5), false, true, false, false),
+            ((0.5, 0.0), false, false, true, false),
+            ((0.5, 1.0), false, false, false, true),
+        ];
+        for ((nx, ny), at_left, at_right, at_top, at_bottom) in cases {
+            eff.lens_norm = (nx, ny);
+            let cx = nx * mon_w;
+            let cy = ny * mon_h;
+            let (dest, src, t) = lens_transform(&mon, &eff);
+            assert!(dest.left >= -1e-3 && dest.top >= -1e-3);
+            assert!(dest.right <= mon_w + 1e-3 && dest.bottom <= mon_h + 1e-3);
+            assert!(src.left >= -1e-3 && src.top >= -1e-3);
+            assert!(src.right <= mon_w + 1e-3 && src.bottom <= mon_h + 1e-3);
+            if at_left {
+                assert!(src.left.abs() < 1e-3);
+                assert!(dest.left.abs() < 1e-3);
+            }
+            if at_right {
+                assert!((src.right - mon_w).abs() < 1e-3);
+                assert!((dest.right - mon_w).abs() < 1e-3);
+            }
+            if at_top {
+                assert!(src.top.abs() < 1e-3);
+                assert!(dest.top.abs() < 1e-3);
+            }
+            if at_bottom {
+                assert!((src.bottom - mon_h).abs() < 1e-3);
+                assert!((dest.bottom - mon_h).abs() < 1e-3);
+            }
+            let (vx, vy) = t.desktop_to_visual(cx, cy);
+            assert!((vx - cx).abs() < 1e-2, "x lockstep failed at {:?}: {} vs {}", (nx, ny), vx, cx);
+            assert!((vy - cy).abs() < 1e-2, "y lockstep failed at {:?}: {} vs {}", (nx, ny), vy, cy);
+        }
+    }
+
+    #[test]
+    fn lens_edge_transition_is_continuous_and_lockstep_during_animation() {
+        let mon = test_mon();
+        let mon_w = mon.width as f32;
+        let mut eff = EffectState::new();
+        eff.zoom_mode = ZoomMode::LocalLens;
+        eff.lens_shape = LensShape::RoundedRect;
+        eff.lens_width = 480.0;
+        eff.lens_height = 320.0;
+        eff.zoom_open_progress = 1.0;
+        eff.current_zoom_factor = 2.5;
+        eff.target_zoom_factor = 2.5;
+
+        let dest_w = 480.0 * mon.dpi_scale;
+        let half = dest_w * 0.5;
+        let sweep = [
+            0.0, 1.0, 10.0, 100.0, 180.0, 300.0, 350.0, half - 0.01, half, half + 0.01,
+            400.0, 600.0, mon_w,
+        ];
+        let mut prev: Option<(f32, f32)> = None;
+        for cx in sweep {
+            eff.lens_norm = (cx / mon_w, 0.5);
+            let (_dest, src, t) = lens_transform(&mon, &eff);
+            if let Some((prev_cx, prev_left)) = prev {
+                let dx = cx - prev_cx;
+                let src_dx = src.left - prev_left;
+                assert!(
+                    src_dx >= -1e-3 && src_dx <= dx + 1e-2,
+                    "src jump at cx={}: {} -> {} (dx={})",
+                    cx,
+                    prev_left,
+                    src.left,
+                    dx
+                );
+            }
+            prev = Some((cx, src.left));
+            let (vx, vy) = t.desktop_to_visual(cx, 0.5 * mon.height as f32);
+            assert!((vx - cx).abs() < 1e-2);
+            assert!((vy - 0.5 * mon.height as f32).abs() < 1e-2);
+        }
+        // C0 continuity right across the edge-clamp boundary.
+        eff.lens_norm = ((half - 0.01) / mon_w, 0.5);
+        let (_, src_a, _) = lens_transform(&mon, &eff);
+        eff.lens_norm = ((half + 0.01) / mon_w, 0.5);
+        let (_, src_b, _) = lens_transform(&mon, &eff);
+        assert!((src_b.left - src_a.left).abs() < 0.05);
+
+        // Lockstep invariant while open progress and zoom factor animate.
+        for open in [0.0, 0.25, 0.5, 1.0] {
+            for zoom in [1.0, 1.25, 2.5, 4.0] {
+                eff.zoom_open_progress = open;
+                eff.current_zoom_factor = zoom;
+                for (nx, ny) in [(0.0, 0.5), (1.0, 0.5), (0.5, 0.0), (0.5, 1.0), (0.15, 0.85)] {
+                    eff.lens_norm = (nx, ny);
+                    let (dest, _src, t) = lens_transform(&mon, &eff);
+                    assert!(dest.left >= -1e-3 && dest.top >= -1e-3);
+                    assert!(dest.right <= mon_w + 1e-3);
+                    assert!(dest.bottom <= mon.height as f32 + 1e-3);
+                    let cx = nx * mon_w;
+                    let cy = ny * mon.height as f32;
+                    let (vx, vy) = t.desktop_to_visual(cx, cy);
+                    assert!((vx - cx).abs() < 2e-2, "open={} zoom={} pos=({},{}) -> {} vs {}", open, zoom, nx, ny, vx, cx);
+                    assert!((vy - cy).abs() < 2e-2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lens_edge_visual_to_desktop_round_trips_for_annotations() {
+        let mon = test_mon();
+        let mut eff = EffectState::new();
+        eff.zoom_mode = ZoomMode::LocalLens;
+        eff.lens_shape = LensShape::RoundedRect;
+        eff.lens_width = 480.0;
+        eff.lens_height = 320.0;
+        eff.current_zoom_factor = 2.5;
+        eff.target_zoom_factor = 2.5;
+        eff.zoom_open_progress = 1.0;
+
+        for (nx, ny) in [(0.0, 0.5), (1.0, 0.5), (0.5, 0.0), (0.5, 1.0)] {
+            eff.lens_norm = (nx, ny);
+            let (dest, _src, t) = lens_transform(&mon, &eff);
+            let points = [
+                (dest.left + dest.width() * 0.25, dest.top + dest.height() * 0.5),
+                (dest.left + dest.width() * 0.5, dest.top + dest.height() * 0.25),
+                (dest.left + dest.width() * 0.75, dest.top + dest.height() * 0.75),
+            ];
+            for (vx, vy) in points {
+                let (dx, dy) = t.visual_to_desktop(vx, vy);
+                let (rvx, rvy) = t.desktop_to_visual(dx, dy);
+                assert!((rvx - vx).abs() < 1e-2);
+                assert!((rvy - vy).abs() < 1e-2);
+            }
+            let cx = nx * mon.width as f32;
+            let cy = ny * mon.height as f32;
+            let (rdx, rdy) = t.visual_to_desktop(cx, cy);
+            assert!((rdx - cx).abs() < 1e-2);
+            assert!((rdy - cy).abs() < 1e-2);
+        }
+    }
+
+    #[test]
+    fn apply_lens_drag_overdrag_moves_focus_to_monitor_edges() {
+        let mon = test_mon();
+        let mon_w = mon.width as f32;
+        let mon_h = mon.height as f32;
+        let mut eff = EffectState::new();
+        eff.zoom_mode = ZoomMode::LocalLens;
+        eff.lens_shape = LensShape::RoundedRect;
+        eff.lens_width = 400.0;
+        eff.lens_height = 200.0;
+
+        // Partial over-drag past left pins viewport left while focus moves smoothly.
+        let (norm, _, _, _) = apply_lens_drag(
+            (0.5, 0.5), 400.0, 200.0, 380.0, LensShape::RoundedRect, LensHitZone::Interior,
+            (0.0, 0.0), (-800.0, 0.0), &mon,
+        );
+        assert!((norm.0 - 160.0 / mon_w).abs() < 1e-4);
+        eff.lens_norm = norm;
+        let base = lens_base_rect(&mon, &eff);
+        assert!(base.left.abs() < 0.5);
+
+        // Full over-drag to left/top and right/bottom clamps focus to 0.0 / 1.0.
+        let (norm_min, _, _, _) = apply_lens_drag(
+            (0.5, 0.5), 400.0, 200.0, 380.0, LensShape::RoundedRect, LensHitZone::MoveGrip,
+            (0.0, 0.0), (-5000.0, -5000.0), &mon,
+        );
+        assert_eq!(norm_min, (0.0, 0.0));
+        eff.lens_norm = norm_min;
+        let base_min = lens_base_rect(&mon, &eff);
+        assert!(base_min.left.abs() < 0.5 && base_min.top.abs() < 0.5);
+        assert!(base_min.right <= mon_w + 0.5 && base_min.bottom <= mon_h + 0.5);
+
+        let (norm_max, _, _, _) = apply_lens_drag(
+            (0.5, 0.5), 400.0, 200.0, 380.0, LensShape::RoundedRect, LensHitZone::Interior,
+            (0.0, 0.0), (5000.0, 5000.0), &mon,
+        );
+        assert_eq!(norm_max, (1.0, 1.0));
+        eff.lens_norm = norm_max;
+        let base_max = lens_base_rect(&mon, &eff);
+        assert!((base_max.right - mon_w).abs() < 0.5);
+        assert!((base_max.bottom - mon_h).abs() < 0.5);
+
+        // Circle lens over-drag reaches edges and picking up an edge-pinned lens has no jump.
+        let (c_min, _, _, _) = apply_lens_drag(
+            (0.5, 0.5), 400.0, 200.0, 380.0, LensShape::Circle, LensHitZone::Interior,
+            (0.0, 0.0), (-5000.0, -5000.0), &mon,
+        );
+        assert_eq!(c_min, (0.0, 0.0));
+        let (c_max, _, _, _) = apply_lens_drag(
+            (0.5, 0.5), 400.0, 200.0, 380.0, LensShape::Circle, LensHitZone::Interior,
+            (0.0, 0.0), (5000.0, 5000.0), &mon,
+        );
+        assert_eq!(c_max, (1.0, 1.0));
+        let (c_hold, _, _, _) = apply_lens_drag(
+            (0.0, 0.5), 400.0, 200.0, 380.0, LensShape::Circle, LensHitZone::Interior,
+            (0.0, 540.0), (0.0, 540.0), &mon,
+        );
+        assert_eq!(c_hold, (0.0, 0.5));
+    }
+
+    #[test]
+    fn apply_lens_drag_preserves_edge_focus_when_resizing_opposite_edge() {
+        let mon = test_mon();
+        let mon_w = mon.width as f32;
+        let mon_h = mon.height as f32;
+
+        // Left-pinned RoundedRect, drag right edge outward and inward.
+        for dx in [100.0_f32, -100.0_f32] {
+            let (norm, next_w, _next_h, _) = apply_lens_drag(
+                (0.0, 0.5), 400.0, 200.0, 380.0, LensShape::RoundedRect, LensHitZone::Right,
+                (600.0, 540.0), (600.0 + dx, 540.0), &mon,
+            );
+            assert!(norm.0.abs() < 1e-6, "left-pinned focus snapped inward: {}", norm.0);
+            let mut eff = EffectState::new();
+            eff.zoom_mode = ZoomMode::LocalLens;
+            eff.lens_shape = LensShape::RoundedRect;
+            eff.lens_width = next_w;
+            eff.lens_height = 200.0;
+            eff.lens_norm = norm;
+            let base = lens_base_rect(&mon, &eff);
+            assert!(base.left.abs() < 0.5);
+        }
+
+        // Right-pinned RoundedRect, drag left edge outward and inward.
+        for dx in [-100.0_f32, 100.0_f32] {
+            let (norm, next_w, _next_h, _) = apply_lens_drag(
+                (1.0, 0.5), 400.0, 200.0, 380.0, LensShape::RoundedRect, LensHitZone::Left,
+                (1320.0, 540.0), (1320.0 + dx, 540.0), &mon,
+            );
+            assert!((norm.0 - 1.0).abs() < 1e-6, "right-pinned focus snapped inward: {}", norm.0);
+            let mut eff = EffectState::new();
+            eff.zoom_mode = ZoomMode::LocalLens;
+            eff.lens_shape = LensShape::RoundedRect;
+            eff.lens_width = next_w;
+            eff.lens_height = 200.0;
+            eff.lens_norm = norm;
+            let base = lens_base_rect(&mon, &eff);
+            assert!((base.right - mon_w).abs() < 0.5);
+        }
+
+        // Top-pinned RoundedRect, drag bottom edge outward.
+        let (norm, _w, next_h, _) = apply_lens_drag(
+            (0.5, 0.0), 400.0, 200.0, 380.0, LensShape::RoundedRect, LensHitZone::Bottom,
+            (960.0, 300.0), (960.0, 400.0), &mon,
+        );
+        assert!(norm.1.abs() < 1e-6);
+        let mut eff = EffectState::new();
+        eff.zoom_mode = ZoomMode::LocalLens;
+        eff.lens_shape = LensShape::RoundedRect;
+        eff.lens_width = 400.0;
+        eff.lens_height = next_h;
+        eff.lens_norm = norm;
+        let base = lens_base_rect(&mon, &eff);
+        assert!(base.top.abs() < 0.5 && base.bottom <= mon_h + 0.5);
+
+        // Bottom-pinned RoundedRect, drag top edge outward.
+        let (norm, _w, next_h, _) = apply_lens_drag(
+            (0.5, 1.0), 400.0, 200.0, 380.0, LensShape::RoundedRect, LensHitZone::Top,
+            (960.0, 780.0), (960.0, 680.0), &mon,
+        );
+        assert!((norm.1 - 1.0).abs() < 1e-6);
+        eff.lens_height = next_h;
+        eff.lens_norm = norm;
+        let base = lens_base_rect(&mon, &eff);
+        assert!((base.bottom - mon_h).abs() < 0.5);
+    }
+
+    #[test]
+    fn apply_lens_drag_pinned_edge_inward_moves_cleanly() {
+        let mon = test_mon();
+        // Left edge of left-pinned lens dragged inward by 100px.
+        let (norm, next_w, _, _) = apply_lens_drag(
+            (0.0, 0.5), 400.0, 200.0, 380.0, LensShape::RoundedRect, LensHitZone::Left,
+            (0.0, 540.0), (100.0, 540.0), &mon,
+        );
+        assert!((norm.0 * mon.width as f32 - 350.0).abs() < 0.5);
+        let mut eff = EffectState::new();
+        eff.zoom_mode = ZoomMode::LocalLens;
+        eff.lens_shape = LensShape::RoundedRect;
+        eff.lens_width = next_w;
+        eff.lens_height = 200.0;
+        eff.lens_norm = norm;
+        let base = lens_base_rect(&mon, &eff);
+        assert!((base.left - 100.0).abs() < 0.5);
+
+        // Right edge of right-pinned lens dragged inward by 100px.
+        let (norm, next_w, _, _) = apply_lens_drag(
+            (1.0, 0.5), 400.0, 200.0, 380.0, LensShape::RoundedRect, LensHitZone::Right,
+            (1920.0, 540.0), (1820.0, 540.0), &mon,
+        );
+        eff.lens_width = next_w;
+        eff.lens_norm = norm;
+        let base = lens_base_rect(&mon, &eff);
+        assert!((base.right - 1820.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn apply_lens_drag_circle_rim_preserves_edge_focus() {
+        let mon = test_mon();
+        // lens_size 200 @1.5dpi -> 300px diameter, visual clamped center at x=150.
+        let (norm, _w, _h, next_size) = apply_lens_drag(
+            (0.0, 0.5), 400.0, 200.0, 200.0, LensShape::Circle, LensHitZone::CircleRim,
+            (300.0, 540.0), (350.0, 540.0), &mon,
+        );
+        assert!(norm.0.abs() < 1e-6, "circle edge focus snapped inward: {}", norm.0);
+        assert!((norm.1 - 0.5).abs() < 1e-6);
+        assert!(next_size > 200.0);
+
+        let mut eff = EffectState::new();
+        eff.zoom_mode = ZoomMode::LocalLens;
+        eff.lens_shape = LensShape::Circle;
+        eff.lens_size = next_size;
+        eff.lens_norm = norm;
+        let base = lens_base_rect(&mon, &eff);
+        assert!(base.left.abs() < 0.5);
+    }
+
+    #[test]
+    fn step_animation_converges_to_exact_boundaries_and_stops() {
+        let targets = [
+            (0.0, 0.5, 0.0002, 0.5, 0.05),
+            (1.0, 0.5, 0.9998, 0.5, 0.95),
+            (0.5, 0.0, 0.5, 0.0002, 0.05),
+            (0.5, 1.0, 0.5, 0.9998, 0.95),
+        ];
+        for (tx, ty, cx_near, cy_near, lens_start) in targets {
+            let mut eff = EffectState::new();
+            eff.zoom_mode = ZoomMode::LocalLens;
+            eff.zoom_locked = false;
+            eff.zoom_closing = false;
+            eff.current_zoom_factor = 2.5;
+            eff.target_zoom_factor = 2.5;
+            eff.zoom_open_progress = 1.0;
+            eff.zoom_badge_ttl = 0.0;
+            if tx == 0.5 {
+                eff.cursor_norm = (0.5, cy_near);
+                eff.lens_norm = (0.5, lens_start);
+            } else {
+                eff.cursor_norm = (cx_near, 0.5);
+                eff.lens_norm = (lens_start, 0.5);
+            }
+            // First step registers the exact boundary target despite the deadband.
+            let res = eff.step_animation(tx, ty, 1.0 / 60.0, false);
+            assert!(res.dirty);
+            assert_eq!(eff.cursor_norm, (tx, ty));
+
+            let mut converged = false;
+            for _ in 0..240 {
+                eff.step_animation(tx, ty, 1.0 / 60.0, false);
+                if !eff.is_zoom_animating() {
+                    converged = true;
+                    break;
+                }
+            }
+            assert!(converged, "animation never converged for target ({}, {})", tx, ty);
+            assert_eq!(eff.lens_norm, (tx, ty));
+            assert!(!eff.is_zoom_animating());
+        }
     }
 }

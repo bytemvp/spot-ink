@@ -57,21 +57,28 @@ fn sd_ellipse_approx(p: vec2<f32>, r: vec2<f32>) -> f32 {
     return (k - 1.0) * avg_r;
 }
 
+// Tolerate tiny float rounding at exact monitor/bg edges (e.g. -1e-6 / 1.0 + 1e-6)
+// so an edge-pinned lens never shows a 1px transparent seam. Real out-of-bounds
+// pixels (beyond this epsilon) stay transparent for window-capture letterboxing.
+const EDGE_UV_EPS: f32 = 1e-4;
+
 fn sample_bg(desk_pos: vec2<f32>) -> vec4<f32> {
     let bg_origin = vec2<f32>(u.zoom_extra.y, u.zoom_extra.z);
     let bg_size = vec2<f32>(max(u.zoom_extra.w, 1.0), max(u.bg_extra.x, 1.0));
-    let uv = (desk_pos - bg_origin) / bg_size;
-    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+    let raw_uv = (desk_pos - bg_origin) / bg_size;
+    if (raw_uv.x < -EDGE_UV_EPS || raw_uv.y < -EDGE_UV_EPS || raw_uv.x > 1.0 + EDGE_UV_EPS || raw_uv.y > 1.0 + EDGE_UV_EPS) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
+    let uv = clamp(raw_uv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
     return textureSampleLevel(bg_tex, lin_sampler, uv, 0.0);
 }
 
 fn sample_ann(desk_pos: vec2<f32>, mon_size: vec2<f32>) -> vec4<f32> {
-    let uv = desk_pos / mon_size;
-    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+    let raw_uv = desk_pos / mon_size;
+    if (raw_uv.x < -EDGE_UV_EPS || raw_uv.y < -EDGE_UV_EPS || raw_uv.x > 1.0 + EDGE_UV_EPS || raw_uv.y > 1.0 + EDGE_UV_EPS) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
+    let uv = clamp(raw_uv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
     return textureSampleLevel(ann_tex, lin_sampler, uv, 0.0);
 }
 

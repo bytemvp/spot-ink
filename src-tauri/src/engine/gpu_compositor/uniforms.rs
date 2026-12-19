@@ -274,4 +274,38 @@ mod tests {
         assert!((u.spotlight_params[3] - 1.0).abs() < 1e-4); // selecting
         assert!(u.lens_rect[2] > u.lens_rect[0]);
     }
+
+    #[test]
+    fn builds_edge_lens_uniforms_without_blind_spot() {
+        let mon = test_mon();
+        let mut eff = EffectState::new();
+        eff.zoom_mode = ZoomMode::LocalLens;
+        eff.lens_shape = LensShape::RoundedRect;
+        eff.lens_width = 480.0;
+        eff.lens_height = 320.0;
+        eff.current_zoom_factor = 2.5;
+        eff.target_zoom_factor = 2.5;
+        eff.zoom_open_progress = 1.0;
+
+        eff.lens_norm = (0.0, 0.5);
+        let left = CompositeUniforms::build(
+            1920.0, 1080.0, None, false, false, true, false, &eff, &mon,
+        );
+        assert_eq!(left.flags[0], 1);
+        assert!(left.lens_rect[0].abs() < 1e-4);
+        assert!(left.zoom_transform[1].abs() < 1e-4);
+        let left_w = left.lens_rect[2] - left.lens_rect[0];
+        let left_src_w = left_w / left.zoom_transform[0];
+        assert!(left_src_w > 0.0);
+
+        eff.lens_norm = (1.0, 0.5);
+        let right = CompositeUniforms::build(
+            1920.0, 1080.0, None, false, false, true, false, &eff, &mon,
+        );
+        assert!((right.lens_rect[2] - 1920.0).abs() < 1e-4);
+        let right_w = right.lens_rect[2] - right.lens_rect[0];
+        let right_src_w = right_w / right.zoom_transform[0];
+        assert!((right.lens_rect[0] - (1920.0 - right_w)).abs() < 1e-3);
+        assert!((right.zoom_transform[1] + right_src_w - 1920.0).abs() < 1e-3);
+    }
 }

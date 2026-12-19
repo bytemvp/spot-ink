@@ -161,8 +161,8 @@ void spotink_mac_cursor_norm(
     if (ev) CFRelease(ev);
 
     CGRect bounds = CGDisplayBounds(display_id != 0 ? display_id : CGMainDisplayID());
-    CGFloat nx = bounds.size.width > 1.0 ? ((pt.x - bounds.origin.x) / bounds.size.width) : 0.5;
-    CGFloat ny = bounds.size.height > 1.0 ? ((pt.y - bounds.origin.y) / bounds.size.height) : 0.5;
+    CGFloat nx = bounds.size.width > 1.0 ? ((pt.x - bounds.origin.x) / (bounds.size.width - 1.0)) : 0.5;
+    CGFloat ny = bounds.size.height > 1.0 ? ((pt.y - bounds.origin.y) / (bounds.size.height - 1.0)) : 0.5;
 
     if (out_nx) *out_nx = (float)fmin(fmax(nx, 0.0), 1.0);
     if (out_ny) *out_ny = (float)fmin(fmax(ny, 0.0), 1.0);

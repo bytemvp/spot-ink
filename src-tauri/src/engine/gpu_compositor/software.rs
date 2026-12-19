@@ -87,12 +87,19 @@ fn bgra_f32_to_u8(c: [f32; 4]) -> [u8; 4] {
     ]
 }
 
+/// UV rounding tolerance at exact texture/monitor edges (matches `composite.wgsl`).
+const EDGE_UV_EPS: f32 = 1e-4;
+
 /// Samples a `GpuFrame` bilinearly as opaque premultiplied BGRA `[0..1]`.
 #[inline(always)]
 fn sample_frame_bilinear_bgra(frame: &GpuFrame, u: f32, v: f32) -> [f32; 4] {
-    if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+    if !((-EDGE_UV_EPS)..=(1.0 + EDGE_UV_EPS)).contains(&u)
+        || !((-EDGE_UV_EPS)..=(1.0 + EDGE_UV_EPS)).contains(&v)
+    {
         return [0.0, 0.0, 0.0, 0.0];
     }
+    let u = u.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
     let w = frame.width.max(1);
     let h = frame.height.max(1);
     let fx = (u * (w as f32) - 0.5).clamp(0.0, (w - 1) as f32);
@@ -144,9 +151,13 @@ fn sample_frame_bilinear_bgra(frame: &GpuFrame, u: f32, v: f32) -> [f32; 4] {
 /// Samples premultiplied RGBA8 annotation buffer bilinearly and returns premultiplied BGRA `[0..1]`.
 #[inline(always)]
 fn sample_ann_bilinear_bgra(ann_rgba: &[u8], w: u32, h: u32, u: f32, v: f32) -> [f32; 4] {
-    if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+    if !((-EDGE_UV_EPS)..=(1.0 + EDGE_UV_EPS)).contains(&u)
+        || !((-EDGE_UV_EPS)..=(1.0 + EDGE_UV_EPS)).contains(&v)
+    {
         return [0.0, 0.0, 0.0, 0.0];
     }
+    let u = u.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
     let w = w.max(1);
     let h = h.max(1);
     let fx = (u * (w as f32) - 0.5).clamp(0.0, (w - 1) as f32);
@@ -921,6 +932,93 @@ mod tests {
         let right_in = (64 * 128 + 88) * 4;
         assert!(out[right_in] > 200);
         assert_eq!(out[right_in + 3], 255);
+    }
+
+    #[test]
+    fn bilinear_sampling_tolerates_tiny_uv_rounding_at_edges() {
+        let frame = GpuFrame {
+            width: 4,
+            height: 4,
+            pixels: [10u8, 20, 30, 255].repeat(16),
+            format: FramePixelFormat::Bgra8,
+        };
+        let neg = sample_frame_bilinear_bgra(&frame, -1e-6, 0.5);
+        assert!(neg[3] > 0.99);
+        let over = sample_frame_bilinear_bgra(&frame, 1.0 + 1e-6, 0.5);
+        assert!(over[3] > 0.99);
+        assert_eq!(sample_frame_bilinear_bgra(&frame, -0.01, 0.5), [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(sample_frame_bilinear_bgra(&frame, 1.01, 0.5), [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn edge_pinned_lens_renders_opaque_edge_pixels() {
+        let mon = test_mon();
+        let mut eff = EffectState::new();
+        eff.zoom_mode = ZoomMode::LocalLens;
+        eff.lens_shape = LensShape::RoundedRect;
+        eff.lens_width = 96.0;
+        eff.lens_height = 96.0;
+        eff.target_zoom_factor = 2.0;
+        eff.current_zoom_factor = 2.0;
+        eff.zoom_open_progress = 1.0;
+
+        let eng = AnnotationEngine::new();
+        let mut pixels = vec![0u8; 128 * 128 * 4];
+        for y in 0..128 {
+            for x in 0..128 {
+                let idx = (y * 128 + x) * 4;
+                if x < 64 {
+                    pixels[idx..idx + 4].copy_from_slice(&[0, 0, 255, 255]);
+                } else {
+                    pixels[idx..idx + 4].copy_from_slice(&[255, 0, 0, 255]);
+                }
+            }
+        }
+        let mut sw = SoftwareCompositor::new();
+        sw.upload_live_frame(&GpuFrame {
+            width: 128,
+            height: 128,
+            pixels,
+            format: FramePixelFormat::Bgra8,
+        });
+
+        for (nx, expect_blue) in [(0.0f32, false), (1.0f32, true)] {
+            eff.lens_norm = (nx, 0.5);
+            let out = sw.render_scene_bgra(&CompositorSceneInput {
+                out_width: 128,
+                out_height: 128,
+                source_rect_local: None,
+                use_window_frame: false,
+                opaque_composite: false,
+                engine: &eng,
+                effects: &eff,
+                monitor: &mon,
+            });
+            let sample_x = if nx == 0.0 { 8usize } else { 119usize };
+            let idx = (64 * 128 + sample_x) * 4;
+            assert_eq!(out[idx + 3], 255, "edge pixel transparent at nx={}", nx);
+            if expect_blue {
+                assert!(out[idx] > 200, "expected blue at right edge");
+            } else {
+                assert!(out[idx + 2] > 200, "expected red at left edge");
+            }
+
+            // Literal screen-boundary pixel on the straight vertical lens edge
+            // (chrome border alpha keeps it opaque, never a transparent seam).
+            let boundary_x = if nx == 0.0 { 0usize } else { 127usize };
+            let bidx = (64 * 128 + boundary_x) * 4;
+            assert!(
+                out[bidx + 3] >= 240,
+                "screen-boundary pixel transparent at nx={}: alpha={}",
+                nx,
+                out[bidx + 3]
+            );
+            assert!(
+                out[bidx].max(out[bidx + 1]).max(out[bidx + 2]) > 40,
+                "screen-boundary pixel unexpectedly black at nx={}",
+                nx
+            );
+        }
     }
 
     #[test]
