@@ -3,6 +3,11 @@
 All notable changes to **SpotInk** (**SpotInk · 划重点**) are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).  
 所有对 **SpotInk · 划重点** 的重要变更均记录在本文件中，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 规范。
 
+## [v0.3.9] - 2026-12-19
+
+### Fixed / 修复
+- **Local Magnifier Edge Blind-Spot & Smooth Edge Panning / 局部放大镜四边盲区修复与无缝贴边平移**: Switched `LocalLens` source sampling to cursor-anchored mapping so left, right, top, and bottom monitor edges are completely reachable with zero cursor drift (`desktop_to_visual(cx, cy) == (cx, cy)`), added locked-mode over-drag panning and edge-preserving resize without snapping focus inward, aligned pixel-inclusive cursor edge normalization across Windows and macOS, and guarded `wgpu`/software compositor edge UV sampling against rounding seams. / 将局部放大镜采样切换为光标锚定无缝贴边映射，彻底消除屏幕左/右/上/下四边盲区并保持光标与画面像素零漂移；锁定态支持贴边过拖平移且缩放边框不丢失边缘聚焦；统一 Windows 与 macOS 边缘光标归一化并加固跨平台合成器边界 UV 采样防透明缝。
+
 ## [v0.3.8] - 2026-12-14
 
 ### Added / 新增
